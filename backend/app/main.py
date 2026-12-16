@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from app.api.demo_memory import router as demo_memory_router
+from app.api.conversation_intelligence import router as conversation_intelligence_router
 
 app = FastAPI(
     title="DealMind API",
@@ -23,6 +24,7 @@ app.add_middleware(
 )
 
 app.include_router(demo_memory_router)
+app.include_router(conversation_intelligence_router)
 
 
 @app.get("/health", tags=["health"])
