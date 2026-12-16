@@ -2,6 +2,20 @@
 
 Base URL: `http://localhost:8000` in development. Product endpoints use `/api/v1`. JSON responses use ISO 8601 UTC timestamps and explicit currency codes. Every organization-owned resource must be authorized and scoped by organization on the server; clients must not choose an organization scope that the authenticated user does not belong to.
 
+## Authentication and registration
+
+The frontend uses Supabase Auth directly for email-or-phone/password sign-in and
+registration. Registration collects first name, last name, a unique username,
+email, mobile number in E.164 format, and password. Verification uses the
+configured Supabase email confirmation flow or SMS OTP; an account is not
+provisioned with a DealMind profile until that
+channel is verified. Email, mobile number, and case-insensitive username
+uniqueness are enforced by the forward migration described in
+`database/README.md`. After sign-in, the frontend calls the authenticated
+`ensure_personal_workspace()` database function; this can create a personal
+workspace only for the caller and does not grant access to an existing user's
+organization. Product API requests use the Supabase Auth bearer token.
+
 ## Health
 
 `GET /health`
@@ -148,10 +162,29 @@ Hindsight bank namespaced by
 organization and customer IDs. On success it returns
 `{ "conversation": {...}, "memory": { "status": "retained", "bank_id": "..." } }`
 with HTTP 201. If Hindsight retention fails after the CRM insert, the endpoint
-returns HTTP 502 with the stored `conversation_id` so the partial success is
-visible. The current analysis uses the local phrase-matching analyzer described
-above; it is not an LLM result. Hindsight memories are never written to
-Supabase.
+returns HTTP 502 with a structured partial-success body containing the saved
+conversation and analysis, so the UI can show the CRM record without asking the
+user to submit it again. Analysis uses the configured server-side Groq provider
+and validates every quoted finding against the source transcript. Hindsight
+memories are never written to Supabase.
+
+Clients send a stable `external_id` as the conversation idempotency key. If a
+request is repeated after an ambiguous network failure, the backend returns the
+already saved conversation only when the same organization, customer, key, and
+transcript match. A reused key with different transcript content is rejected.
+The frontend does not automatically retry conversation-creation POST requests.
+For a saved conversation whose memory retention failed, use
+`POST /api/v1/customers/{customer_id}/conversations/{conversation_id}/memory-retry`;
+this reads the existing CRM transcript and retries only Hindsight retention.
+Hindsight uses the stable conversation document ID with upsert semantics, so
+repeating this memory-only operation does not create a second conversation or
+duplicate document.
+
+Email registration sends `emailRedirectTo` to the configured frontend origin.
+Depending on the Supabase Auth email template, users may receive a numeric OTP
+or a confirmation link. Configure that origin in Supabase Auth's allowed
+redirect URLs. A confirmation link completes verification and establishes a
+session; SMS verification uses an OTP.
 
 `POST /api/v1/customers/{customer_id}/brief` accepts
 `{"question":"Prepare me for my next meeting. What should I know and discuss?"}`
@@ -217,6 +250,7 @@ does not match one of the caller's memberships returns `403`.
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/api/v1/analytics/overview` | Compute organization-scoped dashboard counts, stage totals, currency-aware pipeline values, and close-date alerts |
 | GET | `/api/v1/customers` | List customers in the authenticated organization |
 | POST | `/api/v1/customers` | Create a customer |
 | PATCH | `/api/v1/customers/{customer_id}` | Update a customer in the authenticated organization |
@@ -227,6 +261,7 @@ does not match one of the caller's memberships returns `403`.
 | DELETE | `/api/v1/deals/{deal_id}` | Soft-delete a deal by setting `deleted_at`; linked conversations are retained |
 | POST | `/api/v1/customers/{customer_id}/conversations` | Analyze and store a transcript, then retain relevant context in Hindsight |
 | PATCH | `/api/v1/customers/{customer_id}/conversations/{conversation_id}` | Update conversation metadata; transcript and derived analysis are immutable after retention |
+| POST | `/api/v1/customers/{customer_id}/conversations/{conversation_id}/memory-retry` | Retry Hindsight retention for an already saved conversation |
 | POST | `/api/v1/customers/{customer_id}/brief` | Recall relevant history and return an evidence-backed meeting brief |
 
 Deal `value` is returned as a JSON number and must be paired with its explicit
@@ -234,6 +269,14 @@ Deal `value` is returned as a JSON number and must be paired with its explicit
 the endpoint only writes `deleted_at` and never issues a SQL/PostgREST delete.
 Conversation metadata can be updated, but transcript and analysis remain
 unchanged so the stored Hindsight evidence does not become inconsistent.
+
+The overview analytics endpoint excludes archived deals, scopes all reads to
+the selected organization, and groups monetary measures by currency without
+conversion. Win rate uses won divided by won plus lost deals. Weighted pipeline
+is `null` if any open deal is missing its amount, currency, or probability.
+Stage and customer-category counts use the database's stored values. Close-date
+alerts use the server's current UTC calendar date; no historical conversion
+trend is reported because stage-change history is not stored.
 
 Deal outcomes and memory-event inspection remain planned endpoints; they are
 not implemented by the current CRM router.

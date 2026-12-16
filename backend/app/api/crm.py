@@ -1,15 +1,16 @@
 """Authenticated customer, deal, and conversation CRM endpoints."""
 
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Generic, Literal, TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
-from app.api.conversation_intelligence import TranscriptAnalysisRequest, analyze_transcript
+from app.services.groq_transcript_analysis import analyze_transcript_with_groq
+from app.services.groq_transcript_analysis import GroqTranscriptAnalysisError
 from app.services.memory import HindsightMemoryService
 from app.services.supabase_crm import CRMContext, crm_request, get_crm_context
 
@@ -80,6 +81,7 @@ class DealCreate(StrictRequest):
 
 
 class DealUpdate(StrictRequest):
+    customer_id: UUID | None = None
     owner_user_id: UUID | None = None
     title: str | None = Field(default=None, min_length=1, max_length=300)
     value: Decimal | None = Field(default=None, ge=0)
@@ -218,6 +220,48 @@ class CustomerDetail(BaseModel):
     conversations: list[ConversationRecord]
 
 
+class CurrencyTotal(BaseModel):
+    currency_code: str
+    value: Decimal
+
+    @field_serializer("value", when_used="json")
+    def serialize_currency_total(self, value: Decimal) -> float:
+        return float(value)
+
+
+class StageAnalytics(BaseModel):
+    stage: str
+    count: int
+    value_by_currency: list[CurrencyTotal]
+
+
+class CategoryAnalytics(BaseModel):
+    category: str
+    count: int
+
+
+class OverviewAnalytics(BaseModel):
+    customers_total: int
+    deals_total: int
+    open_deals: int
+    won_deals: int
+    lost_deals: int
+    win_rate_percent: float | None
+    open_pipeline_by_currency: list[CurrencyTotal]
+    total_pipeline_by_currency: list[CurrencyTotal]
+    weighted_pipeline_by_currency: list[CurrencyTotal] | None
+    won_revenue_by_currency: list[CurrencyTotal]
+    lost_opportunity_by_currency: list[CurrencyTotal]
+    deals_by_stage: list[StageAnalytics]
+    customers_by_industry: list[CategoryAnalytics]
+    customers_by_lifecycle: list[CategoryAnalytics]
+    customers_with_open_deals: int
+    customers_without_open_deals: int
+    deals_approaching_close: list[DealRecord]
+    overdue_open_deals: list[DealRecord]
+    recently_updated_deals: list[DealRecord]
+
+
 def _offset(cursor: str | None) -> int:
     if cursor is None:
         return 0
@@ -232,6 +276,135 @@ def _offset(cursor: str | None) -> int:
 
 def _page(items: list[dict[str, Any]], offset: int, limit: int) -> dict[str, Any]:
     return {"items": items, "next_cursor": str(offset + len(items)) if len(items) == limit else None}
+
+
+async def _load_all_rows(context: CRMContext, table: str, *, params: dict[str, str]) -> list[dict[str, Any]]:
+    page_size = 1000
+    offset = 0
+    result: list[dict[str, Any]] = []
+    while True:
+        rows = await crm_request(
+            context,
+            "GET",
+            table,
+            params={**params, "limit": page_size, "offset": offset},
+        )
+        result.extend(rows)
+        if len(rows) < page_size:
+            return result
+        offset += len(rows)
+
+
+def _currency_totals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    totals: dict[str, Decimal] = {}
+    for row in rows:
+        amount = row.get("value")
+        currency = row.get("currency_code")
+        if amount is None or not currency:
+            continue
+        totals[currency] = totals.get(currency, Decimal("0")) + Decimal(str(amount))
+    return [{"currency_code": currency, "value": total} for currency, total in sorted(totals.items())]
+
+
+def _category_counts(values: list[str | None]) -> list[dict[str, Any]]:
+    counts: dict[str, int] = {}
+    for value in values:
+        category = value or "Unspecified"
+        counts[category] = counts.get(category, 0) + 1
+    return [{"category": category, "count": count} for category, count in sorted(counts.items())]
+
+
+@router.get("/analytics/overview", response_model=OverviewAnalytics)
+async def get_overview_analytics(
+    context: CRMContext = Depends(get_crm_context),
+) -> dict[str, Any]:
+    """Compute organization-scoped dashboard measures from live CRM records."""
+    customers, deals = await asyncio.gather(
+        _load_all_rows(context, "customers", params={
+            "select": "id,industry,lifecycle_stage",
+            "organization_id": f"eq.{context.organization_id}",
+            "order": "id.asc",
+        }),
+        _load_all_rows(context, "deals", params={
+            "select": "*",
+            "organization_id": f"eq.{context.organization_id}",
+            "deleted_at": "is.null",
+            "order": "id.asc",
+        }),
+    )
+    open_deals = [deal for deal in deals if deal.get("status") == "open"]
+    won_deals = [deal for deal in deals if deal.get("status") == "won"]
+    lost_deals = [deal for deal in deals if deal.get("status") == "lost"]
+    closed_count = len(won_deals) + len(lost_deals)
+    weighted_is_complete = all(
+        deal.get("value") is not None
+        and deal.get("currency_code")
+        and deal.get("probability_percent") is not None
+        for deal in open_deals
+    )
+    weighted_totals: dict[str, Decimal] = {}
+    if weighted_is_complete:
+        for deal in open_deals:
+            currency = deal["currency_code"]
+            weighted_totals[currency] = weighted_totals.get(currency, Decimal("0")) + (
+                Decimal(str(deal["value"])) * Decimal(str(deal["probability_percent"])) / Decimal("100")
+            )
+
+    stage_groups: dict[str, list[dict[str, Any]]] = {}
+    for deal in deals:
+        stage_groups.setdefault(str(deal.get("stage") or "unknown"), []).append(deal)
+    stage_metrics = [
+        {
+            "stage": stage,
+            "count": len(rows),
+            "value_by_currency": _currency_totals(rows),
+        }
+        for stage, rows in sorted(stage_groups.items())
+    ]
+
+    customers_with_deals = {
+        str(deal["customer_id"])
+        for deal in open_deals
+        if deal.get("customer_id") is not None
+    }
+    today = datetime.now(timezone.utc).date()
+    approaching: list[dict[str, Any]] = []
+    overdue: list[dict[str, Any]] = []
+    for deal in open_deals:
+        raw_close_date = deal.get("expected_close_date")
+        if not raw_close_date:
+            continue
+        close_date = date.fromisoformat(str(raw_close_date))
+        if today <= close_date <= today + timedelta(days=30):
+            approaching.append(deal)
+        elif close_date < today:
+            overdue.append(deal)
+    updated = sorted(deals, key=lambda deal: str(deal.get("updated_at") or ""), reverse=True)
+
+    return {
+        "customers_total": len(customers),
+        "deals_total": len(deals),
+        "open_deals": len(open_deals),
+        "won_deals": len(won_deals),
+        "lost_deals": len(lost_deals),
+        "win_rate_percent": round(len(won_deals) / closed_count * 100, 1) if closed_count else None,
+        "open_pipeline_by_currency": _currency_totals(open_deals),
+        "total_pipeline_by_currency": _currency_totals(deals),
+        "weighted_pipeline_by_currency": (
+            [{"currency_code": currency, "value": value} for currency, value in sorted(weighted_totals.items())]
+            if weighted_is_complete else None
+        ),
+        "won_revenue_by_currency": _currency_totals(won_deals),
+        "lost_opportunity_by_currency": _currency_totals(lost_deals),
+        "deals_by_stage": stage_metrics,
+        "customers_by_industry": _category_counts([customer.get("industry") for customer in customers]),
+        "customers_by_lifecycle": _category_counts([customer.get("lifecycle_stage") for customer in customers]),
+        "customers_with_open_deals": len(customers_with_deals),
+        "customers_without_open_deals": max(0, len(customers) - len(customers_with_deals)),
+        "deals_approaching_close": [_deal_record(deal) for deal in sorted(approaching, key=lambda item: item["expected_close_date"])],
+        "overdue_open_deals": [_deal_record(deal) for deal in sorted(overdue, key=lambda item: item["expected_close_date"])],
+        "recently_updated_deals": [_deal_record(deal) for deal in updated[:5]],
+    }
 
 
 def _deal_record(row: dict[str, Any]) -> dict[str, Any]:
@@ -412,6 +585,19 @@ async def update_deal(
         payload,
         nullable_fields={"owner_user_id", "value", "currency_code", "probability_percent", "expected_close_date", "external_id"},
     )
+    if "customer_id" in body:
+        customer_rows = await crm_request(
+            context,
+            "GET",
+            "customers",
+            params={
+                "select": "id",
+                "organization_id": f"eq.{context.organization_id}",
+                "id": f"eq.{body['customer_id']}",
+            },
+        )
+        if not customer_rows:
+            raise HTTPException(status_code=404, detail="Customer not found in this organization.")
     if "owner_user_id" in body:
         body["owner_id"] = body.pop("owner_user_id")
     rows = await crm_request(
@@ -463,6 +649,7 @@ async def soft_delete_deal(
 )
 async def create_conversation(
     customer_id: UUID,
+    response: Response,
     payload: ConversationCreate,
     context: CRMContext = Depends(get_crm_context),
 ) -> dict[str, Any]:
@@ -496,7 +683,10 @@ async def create_conversation(
         if not deal_rows:
             raise HTTPException(status_code=404, detail="Active deal not found for this customer.")
 
-    findings = analyze_transcript(TranscriptAnalysisRequest(transcript=payload.transcript))
+    try:
+        findings = await _analyze_transcript_without_blocking(payload.transcript)
+    except GroqTranscriptAnalysisError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     analysis = {
         "customer_needs": [item.model_dump(mode="json") for item in findings.customer_needs],
         "objections": [item.model_dump(mode="json") for item in findings.objections_and_risks],
@@ -520,15 +710,34 @@ async def create_conversation(
         "source_uri": payload.source_uri,
         "external_id": payload.external_id,
     }
-    rows = await crm_request(
-        context,
-        "POST",
-        "conversations",
-        params={"select": "*"},
-        body=body,
-        return_representation=True,
-    )
-    conversation = rows[0]
+    try:
+        rows = await crm_request(
+            context,
+            "POST",
+            "conversations",
+            params={"select": "*"},
+            body=body,
+            return_representation=True,
+        )
+        conversation = rows[0]
+    except HTTPException as exc:
+        if exc.status_code != 409 or not payload.external_id:
+            raise
+        existing = await crm_request(
+            context,
+            "GET",
+            "conversations",
+            params={
+                "select": "*",
+                "organization_id": f"eq.{context.organization_id}",
+                "customer_id": f"eq.{customer_id}",
+                "external_id": f"eq.{payload.external_id}",
+            },
+        )
+        if not existing or existing[0].get("transcript") != payload.transcript:
+            raise
+        conversation = existing[0]
+        response.status_code = status.HTTP_200_OK
 
     try:
         bank_id = await asyncio.to_thread(
@@ -544,8 +753,13 @@ async def create_conversation(
         raise HTTPException(
             status_code=502,
             detail={
+                "code": "memory_retention_failed",
                 "message": "CRM conversation was stored, but Hindsight retention failed.",
+                "crm_saved": True,
+                "memory_retained": False,
                 "conversation_id": conversation["id"],
+                "conversation": conversation,
+                "analysis": analysis,
             },
         ) from exc
 
@@ -553,6 +767,70 @@ async def create_conversation(
         "conversation": conversation,
         "memory": {"status": "retained", "bank_id": bank_id},
     }
+
+
+@router.post(
+    "/customers/{customer_id}/conversations/{conversation_id}/memory-retry",
+    response_model=MemoryReceipt,
+)
+async def retry_conversation_memory(
+    customer_id: UUID,
+    conversation_id: UUID,
+    context: CRMContext = Depends(get_crm_context),
+) -> dict[str, str]:
+    """Retry only memory retention for an already stored CRM conversation."""
+    rows = await crm_request(
+        context,
+        "GET",
+        "conversations",
+        params={
+            "select": "id,organization_id,customer_id,transcript",
+            "organization_id": f"eq.{context.organization_id}",
+            "customer_id": f"eq.{customer_id}",
+            "id": f"eq.{conversation_id}",
+        },
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    conversation = rows[0]
+    if not conversation.get("transcript"):
+        raise HTTPException(status_code=422, detail="The saved conversation has no transcript to retain.")
+
+    customer_rows = await crm_request(
+        context,
+        "GET",
+        "customers",
+        params={
+            "select": "id,name,company",
+            "organization_id": f"eq.{context.organization_id}",
+            "id": f"eq.{customer_id}",
+        },
+    )
+    if not customer_rows:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    customer = customer_rows[0]
+    try:
+        bank_id = await asyncio.to_thread(
+            _retain_crm_conversation,
+            str(context.organization_id),
+            str(customer_id),
+            str(conversation_id),
+            customer.get("name") or "Customer",
+            customer.get("company") or "Unknown company",
+            conversation["transcript"],
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "memory_retention_failed",
+                "message": "The CRM conversation is saved, but Hindsight retention still failed.",
+                "crm_saved": True,
+                "memory_retained": False,
+                "conversation_id": str(conversation_id),
+            },
+        ) from exc
+    return {"status": "retained", "bank_id": bank_id}
 
 
 @router.patch(
@@ -686,6 +964,11 @@ def _retain_crm_conversation(
         )
     finally:
         service.close()
+
+
+async def _analyze_transcript_without_blocking(transcript: str):
+    """Run the synchronous Groq SDK outside FastAPI's async event loop."""
+    return await asyncio.to_thread(analyze_transcript_with_groq, transcript)
 
 
 def _recall_crm_customer(memory_args: dict[str, str], query: str) -> list[dict[str, str]]:

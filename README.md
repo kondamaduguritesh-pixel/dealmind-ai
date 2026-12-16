@@ -4,7 +4,7 @@ DealMind is a sales intelligence workspace that helps teams understand customer 
 
 ## Project status
 
-This repository contains the initial DealMind app shell and a FastAPI backend with a demo Hindsight retain-and-recall workflow. CRM persistence, authentication, and production organization isolation remain to be implemented behind the shared contracts in `docs/api-contracts.md`.
+This repository contains the DealMind CRM workspace, Supabase-backed authentication and CRM persistence, and a FastAPI backend for organization-scoped CRM and Hindsight memory workflows. The frontend supports existing-user sign-in and email/SMS OTP registration; apply the forward registration migration and configure Supabase Auth providers as described in `database/README.md` before enabling new registrations.
 
 ## Repository layout
 
@@ -47,7 +47,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-The frontend is available at `http://localhost:3000`. The dashboard includes a synthetic-data panel that calls the Hindsight demo retain and meeting-brief endpoints. Other CRM and analytics modules are still planned.
+The frontend is available at `http://localhost:3000`. It supports Supabase sign-in and registration, organization-scoped customer and deal management, conversation capture, Groq transcript analysis, Hindsight-backed customer briefs, and live CRM analytics. Configure the frontend Supabase URL and publishable key in `frontend/.env.local`, and set the API URL to the backend origin. The conversation lab uses synthetic data only.
 
 Do not place API keys in frontend code or commit real credentials. Configure organization-scoped database access before exposing customer data.
 

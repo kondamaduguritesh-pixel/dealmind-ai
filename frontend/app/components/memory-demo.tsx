@@ -38,9 +38,14 @@ export function MemoryDemo() {
   const [error, setError] = useState("");
   const [result, setResult] = useState<BriefResult | null>(null);
   const [analysis, setAnalysis] = useState<TranscriptAnalysis | null>(null);
+  const [identityConfirmed, setIdentityConfirmed] = useState(false);
 
   async function retainConversation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!identityConfirmed) {
+      setError("Confirm that this transcript belongs to the customer and company shown above.");
+      return;
+    }
     setSaving(true);
     setError("");
     setNotice("");
@@ -87,6 +92,10 @@ export function MemoryDemo() {
   }
 
   async function createBrief() {
+    if (!identityConfirmed) {
+      setError("Confirm the customer and company before recalling their Hindsight memories.");
+      return;
+    }
     setBriefing(true);
     setError("");
     setNotice("");
@@ -123,10 +132,12 @@ export function MemoryDemo() {
 
       <form onSubmit={retainConversation} className="memory-form">
         <div className="memory-fields">
-          <label>Customer name<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={120} required /></label>
-          <label>Company<input value={company} onChange={(event) => setCompany(event.target.value)} maxLength={160} required /></label>
+          <label>Customer name<input value={customerName} onChange={(event) => { setCustomerName(event.target.value); setIdentityConfirmed(false); }} maxLength={120} required /></label>
+          <label>Company<input value={company} onChange={(event) => { setCompany(event.target.value); setIdentityConfirmed(false); }} maxLength={160} required /></label>
         </div>
-        <label>Conversation transcript<textarea value={transcript} onChange={(event) => setTranscript(event.target.value)} minLength={20} maxLength={30000} rows={5} required /></label>
+        <label>Conversation transcript<textarea value={transcript} onChange={(event) => { setTranscript(event.target.value); setIdentityConfirmed(false); }} minLength={20} maxLength={30000} rows={5} required /></label>
+        <p className="demo-data-note">The customer and company above determine which memory bank is used. DealMind does not change that identity based on transcript text.</p>
+        <label className="identity-confirm"><input type="checkbox" checked={identityConfirmed} onChange={(event) => setIdentityConfirmed(event.target.checked)} required /> I confirmed this transcript is for {customerName || "the selected customer"}{company ? ` at ${company}` : ""}.</label>
         <p className="demo-data-note">Demo workspace: use synthetic customer details and conversations.</p>
         <div className="memory-actions">
           <button className="secondary-button" type="button" onClick={analyzeTranscript} disabled={saving || briefing || analyzing || transcript.trim().length < 20}>{analyzing ? "Analyzing with Groq…" : "Analyze transcript"}</button>
