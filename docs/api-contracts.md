@@ -121,6 +121,98 @@ A deal's `owner_user_id` may be null while unassigned. When set, the user must b
 
 Deals are soft-deleted by setting `deleted_at`. Normal deal lists exclude soft-deleted rows, while linked conversation history and Hindsight evidence are retained. Hard deletion is restricted; the conversation-to-deal foreign key must prevent cascading deletion of conversations.
 
+CRM requests use `Authorization: Bearer <Supabase access token>`. The backend
+validates the token with Supabase Auth, resolves organization membership using
+that same caller token, and uses the caller token for all CRM PostgREST requests
+so RLS applies. Create request bodies must not include `organization_id`; the
+server adds the membership-derived value. When a user belongs to multiple
+organizations, `X-Organization-ID` selects among memberships already verified
+for that user; it is not an authorization claim. If the user has one
+membership, the header may be omitted.
+
+Customer and deal list responses use `{ "items": [...], "next_cursor": null }`.
+`limit` defaults to 50 and is capped at 100. `cursor` is an opaque decimal
+offset string returned as `next_cursor`. Customer detail returns
+`{ "customer": {...}, "deals": [...], "conversations": [...] }`; deals are
+active only and conversations are newest first. Create customer and create deal
+return the created record with HTTP 201. Deal list filters accept
+`customer_id`, `stage`, and `status`; soft-deleted deals are excluded.
+
+`POST /api/v1/customers/{customer_id}/conversations` accepts `deal_id` (optional),
+`subject` (optional), `channel`, `occurred_at` (timezone required),
+`participants` (optional array), `transcript`, `source_uri`, and `external_id`.
+The customer ID comes from the path. The backend analyzes the transcript and
+generates `summary` and `analysis`, fills `organization_id`, stores the
+structured source record in Supabase, and retains the transcript in an
+Hindsight bank namespaced by
+organization and customer IDs. On success it returns
+`{ "conversation": {...}, "memory": { "status": "retained", "bank_id": "..." } }`
+with HTTP 201. If Hindsight retention fails after the CRM insert, the endpoint
+returns HTTP 502 with the stored `conversation_id` so the partial success is
+visible. The current analysis uses the local phrase-matching analyzer described
+above; it is not an LLM result. Hindsight memories are never written to
+Supabase.
+
+`POST /api/v1/customers/{customer_id}/brief` accepts
+`{"question":"Prepare me for my next meeting. What should I know and discuss?"}`
+and returns `customer_id`, `question`, `brief`, and `recalled_memories` with
+`type` and `text` evidence fields. Both recall and reflection use the same
+organization/customer Hindsight bank as conversation retention.
+
+Customer create body:
+
+```json
+{
+  "name": "Alex Morgan",
+  "company": "TechNova",
+  "email": "alex@example.invalid",
+  "industry": "Software",
+  "website": "https://technova.example",
+  "company_size": "51-200",
+  "lifecycle_stage": "prospect",
+  "external_id": "synthetic-customer-001",
+  "notes": "Synthetic sample"
+}
+```
+
+Deal create body (money and currency are both present or both omitted):
+
+```json
+{
+  "customer_id": "uuid",
+  "owner_user_id": null,
+  "title": "Annual platform renewal",
+  "value": 50000.00,
+  "currency_code": "INR",
+  "stage": "discovery",
+  "status": "open",
+  "probability_percent": 35,
+  "expected_close_date": "2027-03-31",
+  "external_id": "synthetic-deal-001"
+}
+```
+
+Conversation create body:
+
+```json
+{
+  "deal_id": "uuid",
+  "subject": "Budget discovery",
+  "channel": "video",
+  "occurred_at": "2026-12-15T16:30:00Z",
+  "participants": [{"name": "Alex Morgan", "role": "buyer"}],
+  "transcript": "Synthetic conversation transcript with enough detail to analyze.",
+  "source_uri": null,
+  "external_id": "synthetic-conversation-001"
+}
+```
+
+`organization_id` is not accepted in any create body; the server adds it from
+the verified membership. Unknown request fields return `422`. A missing or
+invalid token returns `401`; no membership returns `403`; an ambiguous
+multi-organization request without a selector returns `409`; a selector that
+does not match one of the caller's memberships returns `403`.
+
 ## Planned endpoints
 
 | Method | Path | Purpose |

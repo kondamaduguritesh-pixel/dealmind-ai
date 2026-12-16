@@ -76,6 +76,92 @@ class HindsightMemoryService:
         )
         return bank_id
 
+    def retain_crm_conversation(
+        self,
+        *,
+        organization_id: str,
+        customer_id: str,
+        conversation_id: str,
+        customer_name: str,
+        company: str,
+        transcript: str,
+    ) -> str:
+        """Retain authenticated CRM context in a bank unique to org/customer IDs."""
+        bank_id = self.ensure_crm_customer_bank(
+            organization_id, customer_id, customer_name, company
+        )
+        self.client.retain(
+            bank_id=bank_id,
+            content=(
+                f"Organization: {organization_id}\n"
+                f"Customer: {customer_name} ({customer_id})\n"
+                f"Company: {company}\n"
+                f"Conversation ID: {conversation_id}\n"
+                f"Conversation transcript:\n{transcript}"
+            ),
+            context="Authenticated DealMind CRM conversation; preserve customer-specific historical evidence.",
+            document_id=f"crm-conversation-{conversation_id}",
+            retain_async=False,
+        )
+        return bank_id
+
+    def ensure_crm_customer_bank(
+        self, organization_id: str, customer_id: str, customer_name: str, company: str
+    ) -> str:
+        """Create or update the stable bank dedicated to one org/customer pair."""
+        identity = f"{organization_id}|{customer_id}"
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+        bank_id = f"dealmind-crm-{digest}"
+        self.client.create_bank(
+            bank_id=bank_id,
+            name=f"DealMind CRM customer memory - {customer_name} - {company}",
+            mission="Store and retrieve only this customer's sales interaction history in this organization.",
+            background=(
+                f"Customer {customer_id} at {company}, organization {organization_id}. "
+                "Use only interactions from this customer's organization-scoped CRM history."
+            ),
+        )
+        return bank_id
+
+    def recall_crm_customer(
+        self,
+        *,
+        organization_id: str,
+        customer_id: str,
+        customer_name: str,
+        company: str,
+        query: str,
+    ) -> list[MemoryEvidence]:
+        """Recall evidence from the caller's organization/customer bank."""
+        bank_id = self.ensure_crm_customer_bank(
+            organization_id, customer_id, customer_name, company
+        )
+        result = self.client.recall(bank_id=bank_id, query=query, budget="mid", max_tokens=2500)
+        return [
+            MemoryEvidence(type=getattr(item, "type", "unknown"), text=item.text)
+            for item in result.results
+        ]
+
+    def reflect_crm_customer(
+        self,
+        *,
+        organization_id: str,
+        customer_id: str,
+        customer_name: str,
+        company: str,
+        query: str,
+    ) -> str:
+        """Generate a CRM meeting brief using only this org/customer bank."""
+        bank_id = self.ensure_crm_customer_bank(
+            organization_id, customer_id, customer_name, company
+        )
+        result = self.client.reflect(
+            bank_id=bank_id,
+            query=query,
+            context="Prepare a concise sales meeting brief grounded only in this customer's prior interactions.",
+        )
+        return result.text
+
     def recall(self, customer_name: str, company: str, query: str) -> list[MemoryEvidence]:
         """Return recalled customer memories in a UI-friendly evidence shape."""
         bank_id = self.customer_bank_id(customer_name, company)

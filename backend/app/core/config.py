@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     )
 
     cors_origins: str = Field(default="http://localhost:3000")
+    supabase_url: str | None = Field(default=None, validation_alias="SUPABASE_URL")
+    supabase_anon_key: str | None = Field(default=None, validation_alias="SUPABASE_ANON_KEY")
 
     @property
     def allowed_origins(self) -> list[str]:
