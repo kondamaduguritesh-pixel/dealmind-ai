@@ -34,7 +34,7 @@ The API is available at `http://localhost:8000`; interactive API docs are at `ht
 
 ### Hindsight demo workflow
 
-Set `HINDSIGHT_API_KEY`, `HINDSIGHT_BASE_URL`, and `HINDSIGHT_BANK_ID` in `backend/.env`. Create the configured bank in Hindsight Cloud before sending demo conversations. Restart the backend after changing `.env`. Use `POST /api/v1/demo/conversations` to retain a synthetic sales transcript, then `POST /api/v1/demo/meeting-brief` to recall history and generate a Hindsight reflection. This initial flow uses one shared demo bank; it is not organization-isolated and must not be used with real customer data.
+Set `HINDSIGHT_API_KEY`, `HINDSIGHT_BASE_URL`, and `HINDSIGHT_ORGANIZATION_ID` in `backend/.env`. The API creates a separate Hindsight bank for each customer within the configured demo organization. Use `POST /api/v1/demo/conversations` to retain a synthetic sales transcript, then `POST /api/v1/demo/meeting-brief` to recall history and generate a Hindsight reflection. These unauthenticated demo routes use one configured demo organization and must not be used with real or multi-organization customer data.
 
 ## Frontend quick start
 
@@ -47,7 +47,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-The frontend is available at `http://localhost:3000`. Its initial dashboard is a UI scaffold; product data and AI workflows will be connected to the API as those modules are implemented.
+The frontend is available at `http://localhost:3000`. The dashboard includes a synthetic-data panel that calls the Hindsight demo retain and meeting-brief endpoints. Other CRM and analytics modules are still planned.
 
 Do not place API keys in frontend code or commit real credentials. Configure organization-scoped database access before exposing customer data.
 

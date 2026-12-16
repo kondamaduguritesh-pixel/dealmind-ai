@@ -1,3 +1,5 @@
+import { MemoryDemo } from "./components/memory-demo";
+
 const metrics = [
   { label: "Open pipeline", value: "₹24.8L", change: "+12.4% this month" },
   { label: "Active deals", value: "18", change: "6 need attention" },
@@ -32,7 +34,7 @@ export default function Home() {
       <section className="content">
         <header className="topbar"><span className="crumb">Workspace <span>/</span> Overview</span><div className="top-actions"><span className="today">Tuesday, December 15</span><button className="icon-button" aria-label="Notifications">♧</button><div className="avatar small">KM</div></div></header>
         <div className="page-body">
-          <section className="welcome-row"><div><p className="eyebrow">REVENUE INTELLIGENCE</p><h1>Good morning, team <span>✳</span></h1><p className="subheading">Here’s what’s happening across your customer relationships.</p></div><button className="primary-button">＋ <span>Add conversation</span></button></section>
+          <section className="welcome-row"><div><p className="eyebrow">REVENUE INTELLIGENCE</p><h1>Good morning, team <span>✳</span></h1><p className="subheading">Here’s what’s happening across your customer relationships.</p></div><a className="primary-button" href="#memory-demo">＋ <span>Add conversation</span></a></section>
 
           <section className="metric-grid" aria-label="Pipeline summary">
             {metrics.map((metric) => <article className="metric-card" key={metric.label}><p>{metric.label}</p><strong>{metric.value}</strong><small>{metric.change}</small></article>)}
@@ -46,7 +48,9 @@ export default function Home() {
             <article className="panel memory-panel"><div className="panel-heading"><div><h2>Memory at work</h2><p>Learning from customer history</p></div><span className="live-dot">LIVE</span></div><div className="memory-visual"><div className="memory-orbit orbit-one"></div><div className="memory-orbit orbit-two"></div><div className="memory-core">✳</div><span className="memory-node node-a">Past conversations</span><span className="memory-node node-b">Customer context</span><span className="memory-node node-c">Better next steps</span></div><p className="memory-caption">Hindsight connects what your team learned to what it should do next.</p></article>
           </section>
 
-          <footer className="footer-note"><span className="status-dot"></span> Your workspace is ready <span className="footer-divider">·</span> Connect Hindsight to start building customer memory</footer>
+          <MemoryDemo />
+
+          <footer className="footer-note"><span className="status-dot"></span> Hindsight memory is connected <span className="footer-divider">·</span> Try a synthetic conversation above to see it in action</footer>
         </div>
       </section>
     </main>

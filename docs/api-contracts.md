@@ -12,7 +12,7 @@ Base URL: `http://localhost:8000` in development. Product endpoints use `/api/v1
 
 ## Demo Hindsight workflow
 
-These initial unauthenticated routes are for local synthetic demo data only and share the configured `HINDSIGHT_BANK_ID`. Do not use them for real customer data or multi-organization deployments.
+These initial unauthenticated routes are for synthetic demo data only. They create a separate Hindsight bank per customer under the configured `HINDSIGHT_ORGANIZATION_ID`; the configured organization is fixed for the demo instance. Do not use these routes for real customer data or multi-organization deployments.
 
 `POST /api/v1/demo/conversations`
 
@@ -53,5 +53,5 @@ Uses Hindsight recall and reflect. Returns a generated brief plus the retrieved 
 | POST | `/api/v1/deals/{deal_id}/outcomes` | Record win/loss outcome and retain the experience for future learning |
 | GET | `/api/v1/memory/events` | Inspect authorized memory activity and evidence attribution |
 
-The route owners must add concrete request/response Pydantic schemas and update this document before frontend integration. Hindsight recall/reflect results must be presented as evidence with provenance; do not claim a team-wide pattern from a single deal.
+Keep concrete request/response Pydantic schemas and this document aligned as routes evolve. The demo UI displays recalled memories as evidence; do not claim a team-wide pattern from a single deal.
 

@@ -1,4 +1,6 @@
+import hashlib
 import os
+import re
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -35,17 +37,34 @@ def get_hindsight_client() -> Hindsight:
     )
 
 
-def get_bank_id() -> str:
-    return os.getenv("HINDSIGHT_BANK_ID", "dealmind-demo")
+def get_customer_bank_id(customer_name: str, company: str) -> str:
+    organization_id = os.getenv("HINDSIGHT_ORGANIZATION_ID", "dealmind-demo-org")
+    organization_slug = re.sub(r"[^a-z0-9-]+", "-", organization_id.lower()).strip("-")[:24] or "demo-org"
+    identity = f"{organization_id}|{company.strip().lower()}|{customer_name.strip().lower()}"
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    return f"dealmind-{organization_slug}-{digest}"
+
+
+def ensure_customer_bank(client: Hindsight, bank_id: str, customer_name: str, company: str) -> None:
+    # The SDK's create_bank is an idempotent PUT (create or update), so this
+    # safely ensures the customer bank exists without a separate lookup call.
+    client.create_bank(
+        bank_id=bank_id,
+        name=f"DealMind customer memory - {customer_name} - {company}",
+        mission="Store and retrieve only this customer's sales interaction history.",
+        background=f"Dedicated customer memory for {customer_name} at {company} in the configured DealMind demo organization.",
+    )
 
 
 @router.post("/conversations", status_code=201)
 def retain_demo_conversation(payload: ConversationInput) -> dict[str, str]:
     """Retain a synthetic sales conversation for the hackathon memory demo."""
     client = get_hindsight_client()
+    bank_id = get_customer_bank_id(payload.customer_name, payload.company)
     try:
+        ensure_customer_bank(client, bank_id, payload.customer_name, payload.company)
         client.retain(
-            bank_id=get_bank_id(),
+            bank_id=bank_id,
             content=(
                 f"Customer: {payload.customer_name}\n"
                 f"Company: {payload.company}\n"
@@ -57,7 +76,7 @@ def retain_demo_conversation(payload: ConversationInput) -> dict[str, str]:
         )
         return {
             "status": "retained",
-            "bank_id": get_bank_id(),
+            "bank_id": bank_id,
             "message": "Conversation sent to Hindsight for memory processing.",
         }
     except Exception as exc:
@@ -70,14 +89,15 @@ def retain_demo_conversation(payload: ConversationInput) -> dict[str, str]:
 def create_demo_meeting_brief(payload: MeetingBriefInput) -> dict[str, object]:
     """Recall customer history and ask Hindsight to synthesize a meeting brief."""
     client = get_hindsight_client()
+    bank_id = get_customer_bank_id(payload.customer_name, payload.company)
     query = (
         f"For {payload.customer_name} at {payload.company}: {payload.question} "
         "Use only details supported by the stored history. Identify unknowns instead of guessing."
     )
     try:
-        recalled = client.recall(bank_id=get_bank_id(), query=query, budget="mid", max_tokens=2500)
+        recalled = client.recall(bank_id=bank_id, query=query, budget="mid", max_tokens=2500)
         reflection = client.reflect(
-            bank_id=get_bank_id(),
+            bank_id=bank_id,
             query=query,
             context="Prepare a concise sales meeting brief grounded in this customer's prior conversations.",
         )
@@ -90,7 +110,7 @@ def create_demo_meeting_brief(payload: MeetingBriefInput) -> dict[str, object]:
             "company": payload.company,
             "brief": reflection.text,
             "recalled_memories": memories,
-            "bank_id": get_bank_id(),
+            "bank_id": bank_id,
         }
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Hindsight could not prepare the meeting brief.") from exc
