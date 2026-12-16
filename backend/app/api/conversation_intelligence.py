@@ -50,7 +50,7 @@ def analyze_transcript(payload: TranscriptAnalysisRequest) -> TranscriptAnalysis
     """Analyze a transcript with local phrase matching; no provider or CRM is called."""
     sentences = _sentences(payload.transcript)
     needs = _findings(sentences, r"\b(need|needs|require|looking for|must have|priority|goal|want to)\b")
-    preferences = _findings(sentences, r"\b(prefer|preference|would like|ideally|favor|favour)\b")
+    preferences = _findings(sentences, r"\b(prefers?|preferences?|would like|ideally|favor|favour)\b")
     objections = _findings(sentences, r"\b(but|however|concern|objection|risk|budget|price|expensive|uncertain|not sure|can't|cannot|unable|delay|blocker|approval)\b")
     commitments = _findings(sentences, r"\b(I will|we will|I'll|we'll|committed to|agree to|promise|send you|schedule|book)\b")
     next_steps = _findings(sentences, r"\b(next step|follow up|follow-up|by (?:Monday|Tuesday|Wednesday|Thursday|Friday|\d)|before (?:the|next)|send|share|provide|review|meet again|demo)\b")
