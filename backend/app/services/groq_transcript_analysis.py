@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from typing import TYPE_CHECKING
 
 from groq import Groq
@@ -92,18 +93,22 @@ class GroqTranscriptAnalysisError(RuntimeError):
 
 
 def analyze_transcript_with_groq(transcript: str) -> TranscriptAnalysisResponse:
-    """Analyze a transcript and reject any finding whose quote is not verbatim.
+    """Analyze a transcript and keep only findings with verifiable verbatim evidence.
+
+    Whitespace-only formatting differences in provider quotations are reconciled
+    against the source transcript. Unsupported findings are omitted individually
+    rather than causing otherwise valid analysis to fail.
 
     ``GROQ_API_KEY`` is read only from the backend process environment. The key
     must never be passed to or exposed by a client.
     """
+    if not transcript or not transcript.strip():
+        raise ValueError("Transcript must not be empty.")
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         raise GroqTranscriptAnalysisError(
             "Groq transcript analysis is unavailable: GROQ_API_KEY is not configured."
         )
-    if not transcript or not transcript.strip():
-        raise ValueError("Transcript must not be empty.")
 
     # Import lazily because the route calls this service and owns the response schema.
     from app.api.conversation_intelligence import TranscriptAnalysisResponse
@@ -169,30 +174,76 @@ def analyze_transcript_with_groq(transcript: str) -> TranscriptAnalysisResponse:
             "Groq transcript analysis failed; check provider availability and backend configuration."
         ) from exc
 
-    findings = (
-        result.customer_needs
-        + result.preferences
-        + result.objections_and_risks
-        + result.commitments
-        + result.next_steps
-        + result.budgets_and_pricing
-        + result.competitors
-        + result.buying_signals
-        + result.stakeholders
-        + result.technical_requirements
-        + result.security_requirements
-        + result.timelines
-        + result.purchase_intent
-        + result.risks_and_blockers
-        + result.unanswered_questions
+    def recover_verbatim_quote(quote: str) -> str | None:
+        """Return the exact source span, allowing whitespace-only formatting differences."""
+        parts = quote.strip().split()
+        if not parts:
+            return None
+        # Whitespace is the only normalization permitted: words, case, and punctuation
+        # must still match the transcript exactly.
+        pattern = re.compile(r"\s+".join(re.escape(part) for part in parts))
+        match = pattern.search(transcript)
+        return match.group(0) if match else None
+
+    finding_fields = (
+        "customer_needs",
+        "preferences",
+        "objections_and_risks",
+        "commitments",
+        "next_steps",
+        "budgets_and_pricing",
+        "competitors",
+        "buying_signals",
+        "stakeholders",
+        "technical_requirements",
+        "security_requirements",
+        "timelines",
+        "purchase_intent",
+        "risks_and_blockers",
+        "unanswered_questions",
     )
-    for finding in findings:
-        if not finding.evidence or any(quote not in transcript for quote in finding.evidence):
-            raise GroqTranscriptAnalysisError(
-                "Groq returned a finding without exact supporting transcript evidence."
+    updates: dict[str, object] = {}
+    discarded_findings = 0
+    for field in finding_fields:
+        verified_findings = []
+        for finding in getattr(result, field):
+            verified_quotes = [
+                source_quote
+                for quote in finding.evidence
+                if (source_quote := recover_verbatim_quote(quote)) is not None
+            ]
+            if not verified_quotes:
+                discarded_findings += 1
+                continue
+            verified_findings.append(
+                finding.model_copy(update={"evidence": verified_quotes})
             )
-    if any(quote not in transcript for quote in result.suggested_action.evidence):
-        raise GroqTranscriptAnalysisError(
-            "Groq returned suggested-action evidence that is not an exact transcript quote."
+        updates[field] = verified_findings
+
+    action_quotes = [
+        source_quote
+        for quote in result.suggested_action.evidence
+        if (source_quote := recover_verbatim_quote(quote)) is not None
+    ]
+    suggested_action = result.suggested_action
+    if result.suggested_action.evidence and not action_quotes:
+        # Do not return a potentially unsupported provider-generated action. Keep a
+        # neutral discovery action that makes no claim about the customer.
+        suggested_action = suggested_action.model_copy(
+            update={
+                "action": "Confirm the customer's priorities and any remaining questions.",
+                "rationale": "The generated action did not include verifiable transcript evidence.",
+                "evidence": [],
+                "certainty": "inferred",
+            }
         )
-    return result
+    else:
+        suggested_action = suggested_action.model_copy(update={"evidence": action_quotes})
+    updates["suggested_action"] = suggested_action
+
+    if discarded_findings:
+        logger.warning(
+            "Discarded %s Groq finding(s) because they lacked verifiable transcript evidence.",
+            discarded_findings,
+        )
+    return result.model_copy(update=updates)
