@@ -213,19 +213,30 @@ invalid token returns `401`; no membership returns `403`; an ambiguous
 multi-organization request without a selector returns `409`; a selector that
 does not match one of the caller's memberships returns `403`.
 
-## Planned endpoints
+## CRM API endpoints
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/v1/customers` | List customers in the authenticated organization |
 | POST | `/api/v1/customers` | Create a customer |
+| PATCH | `/api/v1/customers/{customer_id}` | Update a customer in the authenticated organization |
 | GET | `/api/v1/customers/{customer_id}` | Read customer profile and timeline |
 | POST | `/api/v1/deals` | Create a deal for a customer |
 | GET | `/api/v1/deals` | List/filter organization deals |
+| PATCH | `/api/v1/deals/{deal_id}` | Update an active deal |
+| DELETE | `/api/v1/deals/{deal_id}` | Soft-delete a deal by setting `deleted_at`; linked conversations are retained |
 | POST | `/api/v1/customers/{customer_id}/conversations` | Analyze and store a transcript, then retain relevant context in Hindsight |
+| PATCH | `/api/v1/customers/{customer_id}/conversations/{conversation_id}` | Update conversation metadata; transcript and derived analysis are immutable after retention |
 | POST | `/api/v1/customers/{customer_id}/brief` | Recall relevant history and return an evidence-backed meeting brief |
-| POST | `/api/v1/deals/{deal_id}/outcomes` | Record win/loss outcome and retain the experience for future learning |
-| GET | `/api/v1/memory/events` | Inspect authorized memory activity and evidence attribution |
+
+Deal `value` is returned as a JSON number and must be paired with its explicit
+`currency_code`. Deal deletion uses HTTP `DELETE` as a soft-delete operation;
+the endpoint only writes `deleted_at` and never issues a SQL/PostgREST delete.
+Conversation metadata can be updated, but transcript and analysis remain
+unchanged so the stored Hindsight evidence does not become inconsistent.
+
+Deal outcomes and memory-event inspection remain planned endpoints; they are
+not implemented by the current CRM router.
 
 Keep concrete request/response Pydantic schemas and this document aligned as routes evolve. The demo UI displays recalled memories as evidence; do not claim a team-wide pattern from a single deal.
 

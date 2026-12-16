@@ -7,7 +7,7 @@ from typing import Any, Generic, Literal, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from app.api.conversation_intelligence import TranscriptAnalysisRequest, analyze_transcript
 from app.services.memory import HindsightMemoryService
@@ -28,6 +28,18 @@ class CustomerCreate(StrictRequest):
     industry: str | None = Field(default=None, max_length=160)
     company_size: str | None = Field(default=None, max_length=80)
     lifecycle_stage: Literal["prospect", "customer", "former_customer", "partner", "other"] = "prospect"
+    external_id: str | None = Field(default=None, max_length=240)
+    notes: str | None = None
+
+
+class CustomerUpdate(StrictRequest):
+    name: str | None = Field(default=None, min_length=1, max_length=240)
+    company: str | None = Field(default=None, max_length=240)
+    email: str | None = Field(default=None, max_length=320)
+    website: str | None = Field(default=None, max_length=2048)
+    industry: str | None = Field(default=None, max_length=160)
+    company_size: str | None = Field(default=None, max_length=80)
+    lifecycle_stage: Literal["prospect", "customer", "former_customer", "partner", "other"] | None = None
     external_id: str | None = Field(default=None, max_length=240)
     notes: str | None = None
 
@@ -67,6 +79,28 @@ class DealCreate(StrictRequest):
         return self
 
 
+class DealUpdate(StrictRequest):
+    owner_user_id: UUID | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    value: Decimal | None = Field(default=None, ge=0)
+    currency_code: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    stage: Literal["qualification", "discovery", "proposal", "negotiation", "closed_won", "closed_lost"] | None = None
+    status: Literal["open", "won", "lost", "paused"] | None = None
+    probability_percent: float | None = Field(default=None, ge=0, le=100)
+    expected_close_date: date | None = None
+    external_id: str | None = Field(default=None, max_length=240)
+
+    @model_validator(mode="after")
+    def keep_value_and_currency_paired(self) -> "DealUpdate":
+        updated = self.model_fields_set
+        if updated.intersection({"value", "currency_code"}):
+            if not {"value", "currency_code"}.issubset(updated):
+                raise ValueError("value and currency_code must be updated together")
+            if (self.value is None) != (self.currency_code is None):
+                raise ValueError("value and currency_code must either both be set or both be null")
+        return self
+
+
 class DealRecord(BaseModel):
     id: UUID
     organization_id: UUID
@@ -83,6 +117,10 @@ class DealRecord(BaseModel):
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None
+
+    @field_serializer("value", when_used="json")
+    def serialize_value_as_json_number(self, value: Decimal | None) -> float | None:
+        return float(value) if value is not None else None
 
 
 class ConversationCreate(StrictRequest):
@@ -101,6 +139,26 @@ class ConversationCreate(StrictRequest):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("occurred_at must include a timezone")
         return value.astimezone(timezone.utc)
+
+
+class ConversationUpdate(StrictRequest):
+    # Transcript and its derived analysis are immutable after Hindsight retention.
+    deal_id: UUID | None = None
+    subject: str | None = Field(default=None, max_length=500)
+    channel: Literal["email", "phone", "video", "meeting", "chat", "other"] | None = None
+    occurred_at: datetime | None = None
+    participants: list[dict[str, Any]] | None = None
+    source_uri: str | None = Field(default=None, max_length=2048)
+    external_id: str | None = Field(default=None, max_length=240)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_utc_timestamp(cls, value: datetime | None) -> datetime | None:
+        if value is not None:
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError("occurred_at must include a timezone")
+            return value.astimezone(timezone.utc)
+        return value
 
 
 class ConversationRecord(BaseModel):
@@ -180,6 +238,19 @@ def _deal_record(row: dict[str, Any]) -> dict[str, Any]:
     return {**row, "owner_user_id": row.get("owner_id")}
 
 
+def _patch_body(payload: StrictRequest, *, nullable_fields: set[str]) -> dict[str, Any]:
+    body = payload.model_dump(mode="json", exclude_unset=True)
+    if not body:
+        raise HTTPException(status_code=422, detail="Provide at least one field to update.")
+    invalid_nulls = [key for key, value in body.items() if value is None and key not in nullable_fields]
+    if invalid_nulls:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Fields cannot be null: {', '.join(sorted(invalid_nulls))}.",
+        )
+    return body
+
+
 @router.get("/customers", response_model=Page[CustomerRecord])
 async def list_customers(
     limit: int = Query(default=50, ge=1, le=100),
@@ -217,6 +288,32 @@ async def create_customer(
         body=body,
         return_representation=True,
     )
+    return rows[0]
+
+
+@router.patch("/customers/{customer_id}", response_model=CustomerRecord)
+async def update_customer(
+    customer_id: UUID,
+    payload: CustomerUpdate,
+    context: CRMContext = Depends(get_crm_context),
+) -> dict[str, Any]:
+    rows = await crm_request(
+        context,
+        "PATCH",
+        "customers",
+        params={
+            "select": "*",
+            "organization_id": f"eq.{context.organization_id}",
+            "id": f"eq.{customer_id}",
+        },
+        body=_patch_body(
+            payload,
+            nullable_fields={"company", "email", "website", "industry", "company_size", "external_id", "notes"},
+        ),
+        return_representation=True,
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Customer not found.")
     return rows[0]
 
 
@@ -302,6 +399,60 @@ async def create_deal(
         body=body,
         return_representation=True,
     )
+    return _deal_record(rows[0])
+
+
+@router.patch("/deals/{deal_id}", response_model=DealRecord)
+async def update_deal(
+    deal_id: UUID,
+    payload: DealUpdate,
+    context: CRMContext = Depends(get_crm_context),
+) -> dict[str, Any]:
+    body = _patch_body(
+        payload,
+        nullable_fields={"owner_user_id", "value", "currency_code", "probability_percent", "expected_close_date", "external_id"},
+    )
+    if "owner_user_id" in body:
+        body["owner_id"] = body.pop("owner_user_id")
+    rows = await crm_request(
+        context,
+        "PATCH",
+        "deals",
+        params={
+            "select": "*",
+            "organization_id": f"eq.{context.organization_id}",
+            "id": f"eq.{deal_id}",
+            "deleted_at": "is.null",
+        },
+        body=body,
+        return_representation=True,
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Active deal not found.")
+    return _deal_record(rows[0])
+
+
+@router.delete("/deals/{deal_id}", response_model=DealRecord)
+async def soft_delete_deal(
+    deal_id: UUID,
+    context: CRMContext = Depends(get_crm_context),
+) -> dict[str, Any]:
+    deleted_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    rows = await crm_request(
+        context,
+        "PATCH",
+        "deals",
+        params={
+            "select": "*",
+            "organization_id": f"eq.{context.organization_id}",
+            "id": f"eq.{deal_id}",
+            "deleted_at": "is.null",
+        },
+        body={"deleted_at": deleted_at},
+        return_representation=True,
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Active deal not found.")
     return _deal_record(rows[0])
 
 
@@ -402,6 +553,68 @@ async def create_conversation(
         "conversation": conversation,
         "memory": {"status": "retained", "bank_id": bank_id},
     }
+
+
+@router.patch(
+    "/customers/{customer_id}/conversations/{conversation_id}",
+    response_model=ConversationRecord,
+)
+async def update_conversation(
+    customer_id: UUID,
+    conversation_id: UUID,
+    payload: ConversationUpdate,
+    context: CRMContext = Depends(get_crm_context),
+) -> dict[str, Any]:
+    current_rows = await crm_request(
+        context,
+        "GET",
+        "conversations",
+        params={
+            "select": "id,deal_id",
+            "organization_id": f"eq.{context.organization_id}",
+            "customer_id": f"eq.{customer_id}",
+            "id": f"eq.{conversation_id}",
+        },
+    )
+    if not current_rows:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    body = _patch_body(
+        payload,
+        nullable_fields={"deal_id", "subject", "source_uri", "external_id"},
+    )
+    if "deal_id" in body and body["deal_id"] is not None:
+        deal_rows = await crm_request(
+            context,
+            "GET",
+            "deals",
+            params={
+                "select": "id",
+                "organization_id": f"eq.{context.organization_id}",
+                "customer_id": f"eq.{customer_id}",
+                "id": f"eq.{body['deal_id']}",
+                "deleted_at": "is.null",
+            },
+        )
+        if not deal_rows:
+            raise HTTPException(status_code=404, detail="Active deal not found for this customer.")
+
+    rows = await crm_request(
+        context,
+        "PATCH",
+        "conversations",
+        params={
+            "select": "*",
+            "organization_id": f"eq.{context.organization_id}",
+            "customer_id": f"eq.{customer_id}",
+            "id": f"eq.{conversation_id}",
+        },
+        body=body,
+        return_representation=True,
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return rows[0]
 
 
 @router.post("/customers/{customer_id}/brief", response_model=MeetingBriefResponse)

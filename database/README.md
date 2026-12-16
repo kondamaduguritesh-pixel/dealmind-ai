@@ -10,16 +10,17 @@ for contextual memory. Do not store Hindsight memories in these tables.
 
 ## Migration status and application
 
-This bootstrap migration has **not** been applied to Supabase. Do not run it in
-the SQL Editor yet. After project-lead review, apply it once through the team's
-approved migration workflow, then verify all five tables, their RLS policies,
-and grants. Provision organizations and memberships through trusted backend
-operations; authenticated users have no organization or membership write
-grants. Verify tenant isolation using synthetic authenticated users in separate
-organizations, not a service-role client.
+The project owner confirmed this bootstrap migration has been applied to the
+team Supabase project. **Do not rerun it there or modify it after application.**
+For a separate new Supabase project, apply it once through the approved
+migration workflow, then verify all five tables, their RLS policies, and grants.
+Provision organizations and memberships through trusted backend operations;
+authenticated users have no organization or membership write grants. Verify
+tenant isolation using synthetic authenticated users in separate organizations,
+not a service-role client.
 
 The migration is a one-time bootstrap and is not idempotent for the CRM tables
-and policies. Do not run it a second time on a database where it succeeded.
+and policies. Never run it a second time on a database where it succeeded.
 
 ## Schema behavior
 
@@ -65,8 +66,8 @@ those grants and must be reserved for controlled maintenance.
 - Membership grants the same read/create/update permissions to every member;
   the `role` column does not currently change CRM permissions.
 - The SQL column `deals.owner_id` maps to the API contract's
-  `owner_user_id`; the backend should map the names or the API contract should
-  be updated by its owner.
+  `owner_user_id`; the backend maps between these names in CRM requests and
+  responses.
 - A deal cannot be hard-deleted while any conversation references it. Member
   clients and `service_role` have no CRM `DELETE` grant; hard deletion requires
   controlled database-owner maintenance after preserving related evidence.
