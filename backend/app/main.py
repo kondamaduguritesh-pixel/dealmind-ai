@@ -1,5 +1,12 @@
+from pathlib import Path
+
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+
+from app.api.demo_memory import router as demo_memory_router
 
 app = FastAPI(
     title="DealMind API",
@@ -14,6 +21,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+app.include_router(demo_memory_router)
 
 
 @app.get("/health", tags=["health"])

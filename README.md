@@ -4,7 +4,7 @@ DealMind is a sales intelligence workspace that helps teams understand customer 
 
 ## Project status
 
-This repository is the initial shared scaffold. The frontend framework is intentionally pending the team's choice. The backend currently provides a FastAPI health endpoint; CRM, LLM, and Hindsight workflows will be implemented behind the shared contracts in `docs/api-contracts.md`.
+This repository contains the initial DealMind app shell and a FastAPI backend with a demo Hindsight retain-and-recall workflow. CRM persistence, authentication, and production organization isolation remain to be implemented behind the shared contracts in `docs/api-contracts.md`.
 
 ## Repository layout
 
@@ -31,6 +31,10 @@ uvicorn app.main:app --reload
 ```
 
 The API is available at `http://localhost:8000`; interactive API docs are at `http://localhost:8000/docs`.
+
+### Hindsight demo workflow
+
+Set `HINDSIGHT_API_KEY`, `HINDSIGHT_BASE_URL`, and `HINDSIGHT_BANK_ID` in `backend/.env`. Create the configured bank in Hindsight Cloud before sending demo conversations. Restart the backend after changing `.env`. Use `POST /api/v1/demo/conversations` to retain a synthetic sales transcript, then `POST /api/v1/demo/meeting-brief` to recall history and generate a Hindsight reflection. This initial flow uses one shared demo bank; it is not organization-isolated and must not be used with real customer data.
 
 ## Frontend quick start
 

@@ -10,6 +10,26 @@ Base URL: `http://localhost:8000` in development. Product endpoints use `/api/v1
 {"status":"ok","service":"dealmind-api"}
 ```
 
+## Demo Hindsight workflow
+
+These initial unauthenticated routes are for local synthetic demo data only and share the configured `HINDSIGHT_BANK_ID`. Do not use them for real customer data or multi-organization deployments.
+
+`POST /api/v1/demo/conversations`
+
+```json
+{"customer_name":"Alex Morgan","company":"TechNova","transcript":"Alex is interested, but the quoted price exceeds the approved budget of INR 50,000. Finance approval is still needed."}
+```
+
+Stores the transcript in Hindsight using retain. Returns `status`, `bank_id`, and a confirmation message.
+
+`POST /api/v1/demo/meeting-brief`
+
+```json
+{"customer_name":"Alex Morgan","company":"TechNova","question":"Prepare me for my next meeting. What should I know and discuss?"}
+```
+
+Uses Hindsight recall and reflect. Returns a generated brief plus the retrieved memories for evidence inspection. Reflect may rely on the LLM/provider configured for the Hindsight Cloud bank.
+
 ## Planned shared entities
 
 - **Customer:** `id`, `name`, `company`, `email`, `industry`, `created_at`
