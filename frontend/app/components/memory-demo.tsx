@@ -11,6 +11,16 @@ type BriefResult = {
   recalled_memories: MemoryRecord[];
   bank_id: string;
 };
+type EvidenceFinding = { text: string; evidence: string[]; certainty: "explicit" | "inferred" };
+type TranscriptAnalysis = {
+  summary: string;
+  customer_needs: EvidenceFinding[];
+  preferences: EvidenceFinding[];
+  objections_and_risks: EvidenceFinding[];
+  commitments: EvidenceFinding[];
+  next_steps: EvidenceFinding[];
+  suggested_action: { action: string; rationale: string; evidence: string[]; certainty: "explicit" | "inferred" };
+};
 
 const apiBase = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 
@@ -22,10 +32,12 @@ export function MemoryDemo() {
   );
   const [saving, setSaving] = useState(false);
   const [briefing, setBriefing] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const [saved, setSaved] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [result, setResult] = useState<BriefResult | null>(null);
+  const [analysis, setAnalysis] = useState<TranscriptAnalysis | null>(null);
 
   async function retainConversation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -48,6 +60,29 @@ export function MemoryDemo() {
       setError(cause instanceof Error ? cause.message : "Could not reach the DealMind API.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function analyzeTranscript() {
+    setAnalyzing(true);
+    setError("");
+    setAnalysis(null);
+    try {
+      const response = await fetch(`${apiBase}/api/v1/conversations/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcript }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        const detail = typeof payload.detail === "string" ? payload.detail : "Could not analyze the transcript.";
+        throw new Error(detail);
+      }
+      setAnalysis(payload as TranscriptAnalysis);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not reach the DealMind API.");
+    } finally {
+      setAnalyzing(false);
     }
   }
 
@@ -94,13 +129,45 @@ export function MemoryDemo() {
         <label>Conversation transcript<textarea value={transcript} onChange={(event) => setTranscript(event.target.value)} minLength={20} maxLength={30000} rows={5} required /></label>
         <p className="demo-data-note">Demo workspace: use synthetic customer details and conversations.</p>
         <div className="memory-actions">
-          <button className="secondary-button" type="submit" disabled={saving || briefing}>{saving ? "Saving to Hindsight…" : "1. Remember conversation"}</button>
-          <button className="primary-button" type="button" onClick={createBrief} disabled={saving || briefing}>{briefing ? "Preparing brief…" : "2. Prepare next meeting"}</button>
+          <button className="secondary-button" type="button" onClick={analyzeTranscript} disabled={saving || briefing || analyzing || transcript.trim().length < 20}>{analyzing ? "Analyzing with Groq…" : "Analyze transcript"}</button>
+          <button className="secondary-button" type="submit" disabled={saving || briefing || analyzing}>{saving ? "Saving to Hindsight…" : "1. Remember conversation"}</button>
+          <button className="primary-button" type="button" onClick={createBrief} disabled={saving || briefing || analyzing}>{briefing ? "Preparing brief…" : "2. Prepare next meeting"}</button>
         </div>
       </form>
 
       {notice && <p className="feedback success" role="status">{notice}</p>}
       {error && <p className="feedback error" role="alert">{error}</p>}
+
+      {analysis && (
+        <section className="analysis-result" aria-live="polite" aria-labelledby="analysis-title">
+          <p className="eyebrow">GROQ TRANSCRIPT ANALYSIS</p>
+          <h3 id="analysis-title">Analysis</h3>
+          <p className="analysis-summary">{analysis.summary}</p>
+          {([
+            ["Customer needs", analysis.customer_needs],
+            ["Preferences", analysis.preferences],
+            ["Objections and risks", analysis.objections_and_risks],
+            ["Commitments", analysis.commitments],
+            ["Next steps", analysis.next_steps],
+          ] as [string, EvidenceFinding[]][]).map(([heading, findings]) => (
+            <div className="analysis-category" key={heading}>
+              <h4>{heading}</h4>
+              {findings.length ? findings.map((finding, index) => (
+                <article className="analysis-finding" key={`${heading}-${index}`}>
+                  <p>{finding.text} <span className="certainty-label">{finding.certainty}</span></p>
+                  {finding.evidence.map((quote, quoteIndex) => <blockquote key={`${index}-${quoteIndex}`}>{quote}</blockquote>)}
+                </article>
+              )) : <p className="analysis-empty">No supported findings.</p>}
+            </div>
+          ))}
+          <div className="analysis-category suggested-action">
+            <h4>Suggested action</h4>
+            <p>{analysis.suggested_action.action} <span className="certainty-label">{analysis.suggested_action.certainty}</span></p>
+            <p className="analysis-empty">{analysis.suggested_action.rationale}</p>
+            {analysis.suggested_action.evidence.map((quote, index) => <blockquote key={index}>{quote}</blockquote>)}
+          </div>
+        </section>
+      )}
 
       {result && (
         <div className="brief-result" aria-live="polite">

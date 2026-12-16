@@ -34,7 +34,7 @@ Uses Hindsight recall and reflect. Returns a generated brief plus the retrieved 
 
 `POST /api/v1/conversations/analyze`
 
-Analyzes a supplied transcript locally using phrase matching. This endpoint does not call an LLM, Hindsight, or CRM and does not persist data. Findings cite verbatim transcript sentences. `certainty` is `explicit` when a quote directly states the finding and `inferred` for the suggested sales action. Empty detection results mean no matching evidence was found; they do not prove the topic was absent.
+Analyzes a supplied transcript using the backend Groq provider. It does not call Hindsight or CRM and does not persist data. Findings about needs, preferences, objections/risks, commitments, and next steps include exact transcript quotes, which the backend validates. `certainty` is `explicit` when a quote directly states the finding and `inferred` for suggested sales actions. Missing `GROQ_API_KEY`, provider failures, or invalid/unsupported provider evidence return HTTP `503`; invalid transcript input returns FastAPI's standard `422` validation response.
 
 Request:
 
@@ -58,13 +58,13 @@ Response (shape):
 }
 ```
 
-Invalid/missing transcript input returns FastAPI's standard `422` validation response. A valid transcript with no detected items returns empty arrays and a general discovery action with no evidence.
+The response shape is unchanged. If no evidence is found, the provider should return empty arrays and a general discovery action with no evidence.
 
 ## Combined demo analysis and memory workflow
 
 `POST /api/v1/demo/intelligence/conversations`
 
-This synthetic-data-only workflow runs the local transcript analyzer, then retains the same transcript in the customer's isolated Hindsight bank. It returns both the analysis and a memory receipt with the bank ID. The analyzer uses phrase matching, not an LLM; this endpoint is not authenticated and must not be used for real customer data or multi-organization deployments.
+This synthetic-data-only workflow runs the Groq transcript analyzer, then retains the same transcript in the customer's isolated Hindsight bank. It returns both the analysis and a memory receipt with the bank ID. This endpoint is not authenticated and must not be used for real customer data or multi-organization deployments.
 
 Request:
 
