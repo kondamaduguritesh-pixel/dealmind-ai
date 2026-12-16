@@ -60,6 +60,50 @@ Response (shape):
 
 Invalid/missing transcript input returns FastAPI's standard `422` validation response. A valid transcript with no detected items returns empty arrays and a general discovery action with no evidence.
 
+## Combined demo analysis and memory workflow
+
+`POST /api/v1/demo/intelligence/conversations`
+
+This synthetic-data-only workflow runs the local transcript analyzer, then retains the same transcript in the customer's isolated Hindsight bank. It returns both the analysis and a memory receipt with the bank ID. The analyzer uses phrase matching, not an LLM; this endpoint is not authenticated and must not be used for real customer data or multi-organization deployments.
+
+Request:
+
+```json
+{
+  "customer_name": "Alex Morgan",
+  "company": "TechNova",
+  "transcript": "Alex needs single sign-on and prefers a monthly plan. The quoted price exceeds the budget of INR 50,000. I will send the security questionnaire by Friday."
+}
+```
+
+Response shape:
+
+```json
+{
+  "analysis": {
+    "summary": "Alex needs single sign-on and prefers a monthly plan. The quoted price exceeds the budget of INR 50,000. I will send the security questionnaire by Friday.",
+    "customer_needs": [{"text": "Alex needs single sign-on and prefers a monthly plan.", "evidence": ["Alex needs single sign-on and prefers a monthly plan."], "certainty": "explicit"}],
+    "preferences": [{"text": "Alex needs single sign-on and prefers a monthly plan.", "evidence": ["Alex needs single sign-on and prefers a monthly plan."], "certainty": "explicit"}],
+    "objections_and_risks": [{"text": "The quoted price exceeds the budget of INR 50,000.", "evidence": ["The quoted price exceeds the budget of INR 50,000."], "certainty": "explicit"}],
+    "commitments": [{"text": "I will send the security questionnaire by Friday.", "evidence": ["I will send the security questionnaire by Friday."], "certainty": "explicit"}],
+    "next_steps": [{"text": "I will send the security questionnaire by Friday.", "evidence": ["I will send the security questionnaire by Friday."], "certainty": "explicit"}],
+    "suggested_action": {
+      "action": "Address the stated objection and confirm what would resolve it.",
+      "rationale": "The transcript contains an explicit concern or risk; clarify its impact and resolution before advancing.",
+      "evidence": ["The quoted price exceeds the budget of INR 50,000."],
+      "certainty": "inferred"
+    }
+  },
+  "memory": {
+    "status": "retained",
+    "bank_id": "customer-specific-bank-id",
+    "message": "Conversation sent to Hindsight for memory processing."
+  }
+}
+```
+
+The evidence arrays contain transcript-backed findings; their exact contents depend on the submitted transcript. Use `POST /api/v1/demo/meeting-brief` afterward to demonstrate Hindsight recall for the same customer.
+
 ## Planned shared entities
 
 - **Customer:** `id`, `name`, `company`, `email`, `industry`, `created_at`
