@@ -37,6 +37,16 @@ class TranscriptAnalysisResponse(BaseModel):
     objections_and_risks: list[EvidenceFinding]
     commitments: list[EvidenceFinding]
     next_steps: list[EvidenceFinding]
+    budgets_and_pricing: list[EvidenceFinding]
+    competitors: list[EvidenceFinding]
+    buying_signals: list[EvidenceFinding]
+    stakeholders: list[EvidenceFinding]
+    technical_requirements: list[EvidenceFinding]
+    security_requirements: list[EvidenceFinding]
+    timelines: list[EvidenceFinding]
+    purchase_intent: list[EvidenceFinding]
+    risks_and_blockers: list[EvidenceFinding]
+    unanswered_questions: list[EvidenceFinding]
     suggested_action: SuggestedAction
 
 

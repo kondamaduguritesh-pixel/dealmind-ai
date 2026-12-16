@@ -13,7 +13,7 @@ backend/       FastAPI service
 database/      Supabase schema and migrations
 demo/          Synthetic demo data
 docs/          Architecture and API contracts
-frontend/      To be initialized after choosing a framework
+frontend/      Next.js customer, deal, conversation, and intelligence workspace
 tests/         Backend and integration tests
 ```
 
@@ -47,7 +47,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-The frontend is available at `http://localhost:3000`. It supports Supabase sign-in and registration, organization-scoped customer and deal management, conversation capture, Groq transcript analysis, Hindsight-backed customer briefs, and live CRM analytics. Configure the frontend Supabase URL and publishable key in `frontend/.env.local`, and set the API URL to the backend origin. The conversation lab uses synthetic data only.
+The frontend is available at `http://localhost:3000`. It supports Supabase sign-in and registration, organization-scoped customer and deal management, CRM-linked conversation capture, Groq transcript analysis, Hindsight-backed customer briefs, evidence-cited customer-history chat, and live CRM analytics. Configure the frontend Supabase URL and publishable key in `frontend/.env.local`, and set the API URL to the backend origin. The optional synthetic demo is labeled and separate from CRM data.
 
 Do not place API keys in frontend code or commit real credentials. Configure organization-scoped database access before exposing customer data.
 

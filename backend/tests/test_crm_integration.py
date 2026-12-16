@@ -36,6 +36,11 @@ def _live_configured(*, require_hindsight: bool = False) -> bool:
     return all(required)
 
 
+def _skip_if_supabase_unreachable(response: httpx.Response) -> None:
+    if response.status_code == 503 and response.json().get("detail") == "Supabase Auth could not be reached.":
+        pytest.skip("Supabase Auth is unreachable from this environment; live assertions were not run.")
+
+
 def test_customer_routes_require_authentication(client: TestClient) -> None:
     response = client.get("/api/v1/customers")
     assert response.status_code == 401
@@ -49,6 +54,7 @@ def test_invalid_supabase_token_is_rejected(client: TestClient) -> None:
         "/api/v1/customers",
         headers={"Authorization": "Bearer invalid-test-token"},
     )
+    _skip_if_supabase_unreachable(response)
     assert response.status_code == 401
 
 
@@ -77,6 +83,7 @@ def test_live_crm_rls_and_hindsight_round_trip(client: TestClient) -> None:
             "external_id": f"crm-test-customer-{tag}",
         },
     )
+    _skip_if_supabase_unreachable(created_customer)
     assert created_customer.status_code == 201, created_customer.text
     customer = created_customer.json()
     assert customer["organization_id"] == org_a

@@ -40,6 +40,16 @@ ANALYSIS_JSON_SCHEMA = {
                 "objections_and_risks",
                 "commitments",
                 "next_steps",
+                "budgets_and_pricing",
+                "competitors",
+                "buying_signals",
+                "stakeholders",
+                "technical_requirements",
+                "security_requirements",
+                "timelines",
+                "purchase_intent",
+                "risks_and_blockers",
+                "unanswered_questions",
             )
         },
         "suggested_action": {
@@ -61,6 +71,16 @@ ANALYSIS_JSON_SCHEMA = {
         "objections_and_risks",
         "commitments",
         "next_steps",
+        "budgets_and_pricing",
+        "competitors",
+        "buying_signals",
+        "stakeholders",
+        "technical_requirements",
+        "security_requirements",
+        "timelines",
+        "purchase_intent",
+        "risks_and_blockers",
+        "unanswered_questions",
         "suggested_action",
     ],
     "additionalProperties": False,
@@ -112,12 +132,20 @@ def analyze_transcript_with_groq(transcript: str) -> TranscriptAnalysisResponse:
                         "Analyze sales transcripts. Return only JSON matching the requested "
                         "TranscriptAnalysisResponse fields: summary, customer_needs, "
                         "preferences, objections_and_risks, commitments, next_steps, "
+                        "budgets_and_pricing, competitors, buying_signals, stakeholders, "
+                        "technical_requirements, security_requirements, timelines, "
+                        "purchase_intent, risks_and_blockers, unanswered_questions, "
                         "suggested_action. Each finding has text, evidence (an array of "
                         "exact verbatim quote(s) copied from the transcript), and certainty "
                         "('explicit' or 'inferred'). Every finding about a need, preference, "
                         "objection/risk, commitment, or next step MUST include at least one "
                         "exact supporting quote. Never invent facts or quotes. If there is "
-                        "no evidence for a category, return an empty array. Suggested action "
+                        "no evidence for a category, return an empty array. Never treat a quoted "
+                        "price as an approved budget unless the transcript explicitly says it is "
+                        "approved. Treat hypothetical language as hypothetical, not a commitment. "
+                        "Preserve conflicting or outdated statements as separate findings with "
+                        "their dates/context when available. Mark uncertainty instead of resolving "
+                        "conflicts by guessing. Suggested action "
                         "must be conservative; its evidence must also be exact transcript "
                         "quotes, or an empty array if it is general discovery advice."
                     ),
@@ -147,6 +175,16 @@ def analyze_transcript_with_groq(transcript: str) -> TranscriptAnalysisResponse:
         + result.objections_and_risks
         + result.commitments
         + result.next_steps
+        + result.budgets_and_pricing
+        + result.competitors
+        + result.buying_signals
+        + result.stakeholders
+        + result.technical_requirements
+        + result.security_requirements
+        + result.timelines
+        + result.purchase_intent
+        + result.risks_and_blockers
+        + result.unanswered_questions
     )
     for finding in findings:
         if not finding.evidence or any(quote not in transcript for quote in finding.evidence):

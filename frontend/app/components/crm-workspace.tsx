@@ -24,6 +24,16 @@ type ConversationAnalysis = {
   preferences?: ConversationFinding[];
   commitments?: ConversationFinding[];
   next_steps?: ConversationFinding[];
+  budgets_and_pricing?: ConversationFinding[];
+  competitors?: ConversationFinding[];
+  buying_signals?: ConversationFinding[];
+  stakeholders?: ConversationFinding[];
+  technical_requirements?: ConversationFinding[];
+  security_requirements?: ConversationFinding[];
+  timelines?: ConversationFinding[];
+  purchase_intent?: ConversationFinding[];
+  risks_and_blockers?: ConversationFinding[];
+  unanswered_questions?: ConversationFinding[];
   suggested_action?: { action: string; rationale: string; evidence: string[]; certainty: "explicit" | "inferred" };
 };
 type Conversation = {
@@ -31,7 +41,23 @@ type Conversation = {
   summary: string | null; transcript: string | null; analysis?: ConversationAnalysis;
 };
 type CustomerDetail = { customer: Customer; deals: Deal[]; conversations: Conversation[] };
-type Brief = { brief: string; recalled_memories: { type: string; text: string }[] };
+type Brief = {
+  brief: string; recalled_memories: { type: string; text: string }[];
+  facts?: { text: string; source_id: string; evidence_quote: string }[];
+  recommendations?: { text: string; source_id: string; evidence_quote: string }[];
+  unknowns?: string[]; evidence?: { source_id: string; kind: string; label: string }[];
+  memory_note?: string | null;
+};
+type CustomerChatAnswer = {
+  customer_id: string;
+  facts: { text: string; source_id: string; evidence_quote: string }[];
+  recommendations: { text: string; source_id: string; evidence_quote: string }[];
+  unknowns: string[];
+  evidence: { source_id: string; kind: "conversation" | "deal" | "memory"; label: string }[];
+  memory_available: boolean;
+  memory_note: string | null;
+};
+type CustomerChatTurn = { role: "user" | "assistant"; content: string; answer?: CustomerChatAnswer };
 type CurrencyTotal = { currency_code: string; value: number };
 type DashboardAnalytics = {
   customers_total: number; deals_total: number; open_deals: number; won_deals: number; lost_deals: number;
@@ -42,6 +68,7 @@ type DashboardAnalytics = {
   customers_by_industry: { category: string; count: number }[];
   customers_by_lifecycle: { category: string; count: number }[];
   customers_with_open_deals: number; customers_without_open_deals: number;
+  customers_requiring_follow_up: number;
   deals_approaching_close: Deal[]; overdue_open_deals: Deal[]; recently_updated_deals: Deal[];
 };
 type Section = "overview" | "customers" | "deals" | "intelligence";
@@ -176,6 +203,52 @@ function currencyTotals(values: CurrencyTotal[] | null) {
   return values.map((item) => money(item.value, item.currency_code)).join(" · ");
 }
 
+function CustomerHistoryChat({ customerId, accessToken, organizationId }: { customerId: string; accessToken: string; organizationId: string }) {
+  const [question, setQuestion] = useState("");
+  const [turns, setTurns] = useState<CustomerChatTurn[]>([]);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatError, setChatError] = useState("");
+
+  async function ask(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const prompt = question.trim();
+    if (!prompt || chatBusy) return;
+    setChatBusy(true); setChatError(""); setQuestion("");
+    try {
+      const answer = await api<CustomerChatAnswer>(`/api/v1/customers/${customerId}/chat`, accessToken, organizationId, {
+        method: "POST",
+        body: JSON.stringify({
+          question: prompt,
+          history: turns.map(({ role, content }) => ({ role, content })).slice(-12),
+        }),
+      });
+      const rendered = [
+        ...answer.facts.map((item) => item.text),
+        ...answer.recommendations.map((item) => `Suggested: ${item.text}`),
+        ...answer.unknowns.map((item) => `Unknown: ${item}`),
+      ].join("\n");
+      setTurns((current) => [...current, { role: "user", content: prompt }, { role: "assistant", content: rendered, answer }]);
+    } catch (cause) {
+      setQuestion(prompt);
+      setChatError(cause instanceof Error ? cause.message : "Could not answer from this customer's history.");
+    } finally { setChatBusy(false); }
+  }
+
+  const reset = () => { setTurns([]); setChatError(""); setQuestion(""); };
+  return <section className="panel customer-chat" aria-labelledby="customer-chat-title">
+    <div className="panel-heading"><div><p className="eyebrow">CUSTOMER HISTORY ASSISTANT</p><h2 id="customer-chat-title">Ask about this customer</h2><p>Answers use only this customer&apos;s CRM records and isolated Hindsight memory.</p></div><button className="text-button" onClick={reset} disabled={!turns.length && !question}>New chat</button></div>
+    {turns.map((turn, index) => <article className={`chat-turn ${turn.role}`} key={`${index}-${turn.role}`}><strong>{turn.role === "user" ? "You" : "DealMind"}</strong>{turn.role === "user" ? <p>{turn.content}</p> : <>
+      {turn.answer?.memory_note && <p className="demo-data-note">{turn.answer.memory_note}</p>}
+      {turn.answer?.facts.map((item, factIndex) => <div className="chat-evidence-item" key={`f-${factIndex}`}><p><strong>Recorded fact:</strong> {item.text}</p><blockquote>{item.evidence_quote}</blockquote><small>{turn.answer?.evidence.find((source) => source.source_id === item.source_id)?.label || "Source record"}</small></div>)}
+      {turn.answer?.recommendations.map((item, recIndex) => <div className="chat-evidence-item suggestion" key={`r-${recIndex}`}><p><strong>Suggestion:</strong> {item.text}</p><blockquote>{item.evidence_quote}</blockquote><small>{turn.answer?.evidence.find((source) => source.source_id === item.source_id)?.label || "Source record"}</small></div>)}
+      {turn.answer?.unknowns.map((item, unknownIndex) => <p className="chat-unknown" key={`u-${unknownIndex}`}>{item}</p>)}
+    </>}</article>)}
+    {!turns.length && <p className="empty-state">Ask about previous meetings, budget evidence, objections, commitments, or deal risks.</p>}
+    {chatError && <p className="feedback error" role="alert">{chatError}</p>}
+    <form className="chat-composer" onSubmit={ask}><label htmlFor="history-question">Your question</label><textarea id="history-question" value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={1000} rows={3} required placeholder="What objections have they raised?" /><button className="primary-button" disabled={chatBusy || question.trim().length < 2}>{chatBusy ? "Checking CRM and Hindsight…" : "Ask DealMind"}</button></form>
+  </section>;
+}
+
 export function CrmWorkspace() {
   const [sessionUser, setSessionUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState("");
@@ -190,6 +263,17 @@ export function CrmWorkspace() {
   const [dealToEdit, setDealToEdit] = useState<Deal | null>(null);
   const [detail, setDetail] = useState<CustomerDetail | null>(null);
   const [brief, setBrief] = useState<Brief | null>(null);
+  const [labCustomerId, setLabCustomerId] = useState("");
+  const [labCustomer, setLabCustomer] = useState<CustomerDetail | null>(null);
+  const [labTranscript, setLabTranscript] = useState("");
+  const [labBusy, setLabBusy] = useState(false);
+  const [labLoading, setLabLoading] = useState(false);
+  const [labError, setLabError] = useState("");
+  const [labNotice, setLabNotice] = useState("");
+  const [labMemoryRetryId, setLabMemoryRetryId] = useState<string | null>(null);
+  const [labIdentityConfirmed, setLabIdentityConfirmed] = useState(false);
+  const [showSyntheticDemo, setShowSyntheticDemo] = useState(false);
+  const labExternalId = useRef<string | null>(null);
   const [section, setSection] = useState<Section>("overview");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -314,6 +398,25 @@ export function CrmWorkspace() {
   }
 
   useEffect(() => { void loadWorkspace(); }, [loadWorkspace]);
+
+  useEffect(() => {
+    if (!customers.some((customer) => customer.id === labCustomerId)) {
+      setLabCustomerId(customers[0]?.id || "");
+    }
+  }, [customers, labCustomerId]);
+
+  useEffect(() => {
+    if (section !== "intelligence" || !labCustomerId || !accessToken || !organizationId) return;
+    let active = true;
+    setLabLoading(true);
+    setLabCustomer(null);
+    setLabError("");
+    api<CustomerDetail>(`/api/v1/customers/${labCustomerId}`, accessToken, organizationId)
+      .then((data) => { if (active) setLabCustomer(data); })
+      .catch((cause) => { if (active) setLabError(cause instanceof Error ? cause.message : "Could not load this customer's history."); })
+      .finally(() => { if (active) setLabLoading(false); });
+    return () => { active = false; };
+  }, [section, labCustomerId, accessToken, organizationId]);
 
   const customerNames = useMemo(() => new Map(customers.map((customer) => [customer.id, customer.name])), [customers]);
   const visibleCustomers = useMemo(() => customers.filter((customer) => {
@@ -501,14 +604,18 @@ export function CrmWorkspace() {
       setShowConversationForm(false); setNotice("Conversation saved and sent to Hindsight memory.");
     } catch (cause) {
       if (cause instanceof ApiRequestError && cause.detail?.crm_saved && cause.detail.conversation) {
-        pendingConversationExternalId.current = null;
         setDetail((current) => current ? {
           ...current,
           conversations: [cause.detail!.conversation!, ...current.conversations.filter((item) => item.id !== cause.detail!.conversation!.id)],
         } : current);
-        setShowConversationForm(false);
-        setMemoryRetryId(cause.detail.conversation.id);
-        setNotice("The conversation and analysis are saved in CRM, but Hindsight memory was not. Do not submit it again; use the memory-only retry below.");
+        if (cause.detail.code === "transcript_analysis_failed") {
+          setNotice("The transcript is saved in CRM, but analysis failed. Retry Analyze, save & remember; the same conversation ID will be reused.");
+        } else {
+          pendingConversationExternalId.current = null;
+          setShowConversationForm(false);
+          setMemoryRetryId(cause.detail.conversation.id);
+          setNotice("The conversation and analysis are saved in CRM, but Hindsight memory was not. Do not submit it again; use the memory-only retry below.");
+        }
       } else {
         setError(`${cause instanceof Error ? cause.message : "Could not save the conversation."} If the request timed out, check this customer’s conversation history before submitting again.`);
       }
@@ -529,6 +636,53 @@ export function CrmWorkspace() {
     } catch (cause) {
       setError(cause instanceof Error ? `${cause.message} The CRM conversation remains saved; you can retry memory again.` : "Memory retry failed. The CRM conversation remains saved.");
     } finally { setBusy(false); }
+  }
+
+  async function saveLabConversation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!labCustomer || !labIdentityConfirmed) return;
+    const form = new FormData(event.currentTarget);
+    setLabBusy(true); setLabError(""); setLabNotice("");
+    const externalId = labExternalId.current || (labExternalId.current = crypto.randomUUID());
+    try {
+      const result = await api<{ conversation: Conversation }>(
+        `/api/v1/customers/${labCustomer.customer.id}/conversations`, accessToken, organizationId,
+        { method: "POST", body: JSON.stringify({
+          subject: form.get("lab_subject") || null,
+          channel: form.get("lab_channel"),
+          occurred_at: new Date(String(form.get("lab_occurred_at"))).toISOString(),
+          transcript: labTranscript,
+          external_id: externalId,
+        }) },
+      );
+      labExternalId.current = null;
+      setLabCustomer((current) => current ? { ...current, conversations: [result.conversation, ...current.conversations.filter((item) => item.id !== result.conversation.id)] } : current);
+      setLabTranscript(""); setLabIdentityConfirmed(false);
+      setLabNotice("Conversation saved to this CRM customer and retained in their isolated Hindsight memory.");
+    } catch (cause) {
+      if (cause instanceof ApiRequestError && cause.detail?.crm_saved && cause.detail.conversation) {
+        setLabCustomer((current) => current ? { ...current, conversations: [cause.detail!.conversation!, ...current.conversations.filter((item) => item.id !== cause.detail!.conversation!.id)] } : current);
+        if (cause.detail.code === "transcript_analysis_failed") {
+          setLabNotice("The transcript is saved to CRM, but Groq analysis failed. Retry the same submission; the existing conversation will be reused.");
+        } else {
+          labExternalId.current = null;
+          setLabMemoryRetryId(cause.detail.conversation.id);
+          setLabNotice("CRM conversation saved, but Hindsight retention failed. The saved item is shown below; use Retry memory only.");
+        }
+      } else {
+        setLabError(`${cause instanceof Error ? cause.message : "Could not save this conversation."} Keep this customer selected and retry; the same request ID will be reused.`);
+      }
+    } finally { setLabBusy(false); }
+  }
+
+  async function retryLabMemory() {
+    if (!labCustomer || !labMemoryRetryId) return;
+    setLabBusy(true); setLabError("");
+    try {
+      await api(`/api/v1/customers/${labCustomer.customer.id}/conversations/${labMemoryRetryId}/memory-retry`, accessToken, organizationId, { method: "POST" });
+      setLabMemoryRetryId(null); setLabNotice("Hindsight memory is now retained for the saved CRM conversation.");
+    } catch (cause) { setLabError(cause instanceof Error ? `${cause.message} The CRM conversation remains saved; retry memory again.` : "Memory retry failed; the CRM conversation remains saved."); }
+    finally { setLabBusy(false); }
   }
 
   async function softDeleteDeal(dealId: string) {
@@ -625,6 +779,7 @@ export function CrmWorkspace() {
               <article className="metric-card"><p>Won revenue</p><strong>{currencyTotals(analytics.won_revenue_by_currency)}</strong><small>Grouped by currency</small></article>
               <article className="metric-card"><p>Lost opportunity value</p><strong>{currencyTotals(analytics.lost_opportunity_by_currency)}</strong><small>Grouped by currency</small></article>
               <article className="metric-card"><p>Customers with active deals</p><strong>{analytics.customers_with_open_deals}</strong><small>{analytics.customers_without_open_deals} without open deals</small></article>
+              <article className="metric-card"><p>Customers needing follow-up</p><strong>{analytics.customers_requiring_follow_up}</strong><small>Have overdue open deals</small></article>
             </section>
             <section className="analytics-panels"><article className="panel analytics-panel"><div className="panel-heading"><div><h2>Pipeline by stage</h2><p>Active CRM deals, with values grouped by currency</p></div></div><div className="stage-chart">{analytics.deals_by_stage.map((item) => <div className="stage-chart-row" key={item.stage}><div className="stage-chart-label"><strong>{item.stage.replaceAll("_", " ")}</strong><span>{item.count}</span></div><div className="stage-bar-track"><div className="stage-bar" style={{ width: `${analytics.deals_total ? Math.max(4, item.count / analytics.deals_total * 100) : 0}%` }} /></div><small>{currencyTotals(item.value_by_currency)}</small></div>)}{!analytics.deals_by_stage.length && <p className="empty-state">No active deals to chart yet.</p>}</div></article>
               <article className="panel analytics-panel"><div className="panel-heading"><div><h2>Customer mix</h2><p>Industry and lifecycle records</p></div></div><div className="category-chart"><strong>By lifecycle</strong>{analytics.customers_by_lifecycle.map((item) => <p key={item.category}>{item.category.replaceAll("_", " ")} <span>{item.count}</span></p>)}<strong>By industry</strong>{analytics.customers_by_industry.map((item) => <p key={item.category}>{item.category} <span>{item.count}</span></p>)}</div></article></section>
@@ -655,13 +810,26 @@ export function CrmWorkspace() {
           </section>}
 
           {detail && <section className="customer-detail"><button className="text-button back-link" onClick={() => { setDetail(null); setBrief(null); }}>← Back to customers</button><div className="customer-hero panel"><div><p className="eyebrow">CUSTOMER PROFILE</p><h1>{detail.customer.name}</h1><p>{[detail.customer.company, detail.customer.industry, detail.customer.email].filter(Boolean).join(" · ") || "No additional profile details"}</p></div><div className="profile-actions"><span className="stage-pill">{detail.customer.lifecycle_stage.replaceAll("_", " ")}</span><button className="primary-button" onClick={() => setShowConversationForm(true)}>＋ Add conversation</button><button className="secondary-button" onClick={() => void prepareBrief()} disabled={busy}>Prepare meeting brief</button></div></div>
-            {showConversationForm && <form className="crm-form panel form-card" onSubmit={createConversation}><h2>Log a conversation</h2><div className="memory-fields"><label>Subject<input name="subject" maxLength={500} /></label><label>Channel<select name="channel"><option value="meeting">Meeting</option><option value="video">Video</option><option value="phone">Phone</option><option value="email">Email</option><option value="chat">Chat</option><option value="other">Other</option></select></label><label>Date and time<input name="occurred_at" type="datetime-local" defaultValue={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} required /></label><label>Related deal<select name="deal_id"><option value="">No deal selected</option>{detail.deals.map((deal) => <option key={deal.id} value={deal.id}>{deal.title}</option>)}</select></label></div><label>Transcript<textarea name="transcript" minLength={20} maxLength={30000} rows={5} required placeholder="Paste the conversation transcript…" /></label><p className="demo-data-note">This transcript will be stored for <strong>{detail.customer.name}</strong>{detail.customer.company ? ` at ${detail.customer.company}` : ""} and retained in that customer’s Hindsight bank.</p><label className="identity-confirm"><input type="checkbox" required /> I confirmed that this transcript belongs to {detail.customer.name}{detail.customer.company ? ` at ${detail.customer.company}` : ""}.</label><div className="form-actions"><button className="primary-button" disabled={busy}>Analyze, save & remember</button><button type="button" className="secondary-button" onClick={() => { setShowConversationForm(false); pendingConversationExternalId.current = null; }}>Cancel</button></div></form>}
+            {showConversationForm && <form className="crm-form panel form-card" onSubmit={createConversation}><h2>Log a conversation</h2><div className="memory-fields"><label>Subject<input name="subject" maxLength={500} /></label><label>Channel<select name="channel"><option value="meeting">Meeting</option><option value="video">Video</option><option value="phone">Phone</option><option value="email">Email</option><option value="chat">Chat</option><option value="other">Other</option></select></label><label>Date and time<input name="occurred_at" type="datetime-local" defaultValue={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} required /></label><label>Related deal<select name="deal_id"><option value="">No deal selected</option>{detail.deals.map((deal) => <option key={deal.id} value={deal.id}>{deal.title}</option>)}</select></label></div><label>Transcript<textarea name="transcript" minLength={20} maxLength={30000} rows={5} required onChange={() => { pendingConversationExternalId.current = null; }} placeholder="Paste the conversation transcript…" /></label><p className="demo-data-note">This transcript will be stored for <strong>{detail.customer.name}</strong>{detail.customer.company ? ` at ${detail.customer.company}` : ""} and retained in that customer’s Hindsight bank.</p><label className="identity-confirm"><input type="checkbox" required /> I confirmed that this transcript belongs to {detail.customer.name}{detail.customer.company ? ` at ${detail.customer.company}` : ""}.</label><div className="form-actions"><button className="primary-button" disabled={busy}>Analyze, save & remember</button><button type="button" className="secondary-button" onClick={() => { setShowConversationForm(false); pendingConversationExternalId.current = null; }}>Cancel</button></div></form>}
             {memoryRetryId && <div className="feedback warning" role="alert"><strong>CRM conversation saved; Hindsight memory is pending.</strong><p>Do not submit the transcript again. The analysis and conversation are in the timeline below.</p><button className="secondary-button" onClick={() => void retryMemoryRetention()} disabled={busy}>{busy ? "Retrying memory…" : "Retry memory only"}</button></div>}
-            {brief && <article className="panel brief-card"><div className="panel-heading"><div><p className="eyebrow">MEETING PREP</p><h2>Evidence-backed customer brief</h2></div><button className="text-button" onClick={() => setBrief(null)}>Close</button></div><div className="brief-copy">{brief.brief.split("\n").filter(Boolean).map((line, index) => <p key={`${index}-${line}`}>{line.replace(/^#{1,4}\s|\*\*/g, "").replace(/^\*\s+/, "• ")}</p>)}</div><div className="evidence-block"><h4>Recalled memories</h4>{brief.recalled_memories.length ? <ul>{brief.recalled_memories.map((memory, index) => <li key={`${index}-${memory.type}`}><span>{memory.type}</span>{memory.text}</li>)}</ul> : <p className="empty-state">No matching memories were returned.</p>}</div></article>}
-            <section className="timeline-section"><div className="panel-heading"><div><p className="eyebrow">CUSTOMER HISTORY</p><h2>Conversations</h2><p>{detail.conversations.length} recorded interactions</p></div></div><div className="timeline-list">{detail.conversations.map((conversation) => <article className="timeline-item" key={conversation.id}><div className="timeline-dot"/><div className="timeline-card"><div className="timeline-meta"><strong>{conversation.subject || `${conversation.channel} conversation`}</strong><span>{displayDate(conversation.occurred_at)}</span></div>{conversation.summary && <p>{conversation.summary}</p>}{conversation.analysis && <details><summary>View analysis and evidence</summary>{(["customer_needs", "objections", "preferences", "commitments", "next_steps"] as const).map((category) => <div key={category}><strong>{category.replaceAll("_", " ")}</strong>{(conversation.analysis?.[category] || []).map((finding, index) => <p key={`${category}-${index}`}>{finding.text} <span className="certainty-label">{finding.certainty}</span>{finding.evidence.map((quote, quoteIndex) => <blockquote key={quoteIndex}>{quote}</blockquote>)}</p>)}</div>)}{conversation.analysis.suggested_action && <p><strong>Suggested action:</strong> {conversation.analysis.suggested_action.action}<br />{conversation.analysis.suggested_action.rationale}</p>}</details>}{conversation.transcript && <details><summary>View transcript</summary><p>{conversation.transcript}</p></details>}</div></article>)}{!detail.conversations.length && <p className="empty-state">No conversations recorded yet. Add one to start building customer history.</p>}</div></section>
+            {brief && <article className="panel brief-card"><div className="panel-heading"><div><p className="eyebrow">MEETING PREP</p><h2>Evidence-backed customer brief</h2></div><button className="text-button" onClick={() => setBrief(null)}>Close</button></div>{brief.memory_note && <p className="feedback warning">{brief.memory_note}</p>}<div className="brief-copy">{brief.brief.split("\n").filter(Boolean).map((line, index) => <p key={`${index}-${line}`}>{line.replace(/^#{1,4}\s|\*\*/g, "").replace(/^\*\s+/, "• ")}</p>)}</div><div className="evidence-block"><h4>Evidence cited</h4>{brief.facts?.length || brief.recommendations?.length ? <ul>{[...(brief.facts || []), ...(brief.recommendations || [])].map((item, index) => <li key={`${index}-${item.source_id}`}><span>{brief.recommendations?.includes(item) ? "suggestion" : "fact"}</span>{item.evidence_quote} — {brief.evidence?.find((source) => source.source_id === item.source_id)?.label || "Source record"}</li>)}</ul> : <p className="empty-state">No facts were available to cite.</p>}</div><div className="evidence-block"><h4>Recalled memories</h4>{brief.recalled_memories.length ? <ul>{brief.recalled_memories.map((memory, index) => <li key={`${index}-${memory.type}`}><span>{memory.type}</span>{memory.text}</li>)}</ul> : <p className="empty-state">No matching memories were returned.</p>}</div></article>}
+            <CustomerHistoryChat key={detail.customer.id} customerId={detail.customer.id} accessToken={accessToken} organizationId={organizationId} />
+            <section className="timeline-section"><div className="panel-heading"><div><p className="eyebrow">CUSTOMER HISTORY</p><h2>Conversations</h2><p>{detail.conversations.length} recorded interactions</p></div></div><div className="timeline-list">{detail.conversations.map((conversation) => <article className="timeline-item" key={conversation.id}><div className="timeline-dot"/><div className="timeline-card"><div className="timeline-meta"><strong>{conversation.subject || `${conversation.channel} conversation`}</strong><span>{displayDate(conversation.occurred_at)}</span></div>{conversation.summary && <p>{conversation.summary}</p>}{conversation.analysis && <details><summary>View analysis and evidence</summary>{(["customer_needs", "objections", "preferences", "commitments", "next_steps", "budgets_and_pricing", "competitors", "buying_signals", "stakeholders", "technical_requirements", "security_requirements", "timelines", "purchase_intent", "risks_and_blockers", "unanswered_questions"] as const).map((category) => <div key={category}><strong>{category.replaceAll("_", " ")}</strong>{(conversation.analysis?.[category] || []).map((finding, index) => <p key={`${category}-${index}`}>{finding.text} <span className="certainty-label">{finding.certainty}</span>{finding.evidence.map((quote, quoteIndex) => <blockquote key={quoteIndex}>{quote}</blockquote>)}</p>)}</div>)}{conversation.analysis.suggested_action && <p><strong>Suggested action:</strong> {conversation.analysis.suggested_action.action}<br />{conversation.analysis.suggested_action.rationale}</p>}</details>}{conversation.transcript && <details><summary>View transcript</summary><p>{conversation.transcript}</p></details>}</div></article>)}{!detail.conversations.length && <p className="empty-state">No conversations recorded yet. Add one to start building customer history.</p>}</div></section>
           </section>}
 
-          {section === "intelligence" && <><section className="welcome-row"><div><p className="eyebrow">SYNTHETIC DEMO</p><h1>Conversation lab</h1><p className="subheading">Explore Groq transcript analysis and the isolated Hindsight demo flow using synthetic details.</p></div></section><MemoryDemo /></>}
+          {section === "intelligence" && <><section className="welcome-row"><div><p className="eyebrow">CUSTOMER INTELLIGENCE</p><h1>Conversation lab</h1><p className="subheading">Choose a CRM customer to save a transcript to their profile and isolated Hindsight memory.</p></div><button className="secondary-button" onClick={() => setShowSyntheticDemo((value) => !value)}>{showSyntheticDemo ? "Hide synthetic demo" : "Open synthetic demo"}</button></section>
+            {!customers.length && <section className="panel"><p className="empty-state">Create a CRM customer before recording a real customer conversation.</p><button className="primary-button" onClick={() => { setSection("customers"); setShowCustomerForm(true); }}>＋ Add customer</button></section>}
+            {!!customers.length && <section className="panel data-panel"><div className="memory-fields"><label>Select CRM customer<select value={labCustomerId} onChange={(event) => { setLabCustomerId(event.target.value); setLabIdentityConfirmed(false); labExternalId.current = null; }} aria-label="Conversation customer">{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}{customer.company ? ` — ${customer.company}` : ""}</option>)}</select></label><label>Company<input value={labCustomer?.customer.company || ""} readOnly aria-label="Selected customer company" /></label></div>{customerCursor && <button type="button" className="text-button" onClick={() => void loadMoreCustomers()} disabled={busy}>Load more customers for selection</button>}
+              {labCustomer && <><div className="panel-heading"><div><h2>Record a CRM conversation</h2><p>Customer ID {labCustomer.customer.id} · {labCustomer.conversations.length} saved conversations</p></div></div>
+                <form className="crm-form form-card" onSubmit={saveLabConversation}><div className="memory-fields"><label>Subject<input name="lab_subject" maxLength={500} /></label><label>Channel<select name="lab_channel"><option value="meeting">Meeting</option><option value="video">Video</option><option value="phone">Phone</option><option value="email">Email</option><option value="chat">Chat</option><option value="other">Other</option></select></label><label>Date and time<input name="lab_occurred_at" type="datetime-local" defaultValue={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} required /></label></div><label>Transcript<textarea name="lab_transcript" minLength={20} maxLength={30000} rows={6} required value={labTranscript} onChange={(event) => { setLabTranscript(event.target.value); setLabIdentityConfirmed(false); labExternalId.current = null; }} placeholder="Paste the sales conversation transcript…" /></label>
+                  {(() => { const text = labTranscript.toLowerCase(); const mentioned = customers.filter((item) => item.id !== labCustomer.customer.id && [item.name, item.company || ""].some((value) => value.trim().length >= 3 && text.includes(value.toLowerCase()))); return mentioned.length ? <p className="feedback warning" role="alert">Possible customer mismatch: transcript mentions {mentioned.map((item) => item.name).join(", ")}, but the selected customer is {labCustomer.customer.name}. Verify the identity before saving.</p> : null; })()}
+                  <p className="demo-data-note">This uses the selected CRM record’s database ID. The backend confirms organization membership and does not infer or change identity from transcript text.</p><label className="identity-confirm"><input type="checkbox" checked={labIdentityConfirmed} onChange={(event) => setLabIdentityConfirmed(event.target.checked)} required /> I verified this transcript belongs to {labCustomer.customer.name}{labCustomer.customer.company ? ` at ${labCustomer.customer.company}` : ""}.</label><button className="primary-button" disabled={labBusy || !labIdentityConfirmed || labTranscript.trim().length < 20}>{labBusy ? "Analyzing and saving…" : "Analyze, save & remember"}</button></form>
+                </>}
+                {labLoading && <p className="loading-line" role="status">Loading customer history…</p>}{labNotice && <p className="feedback success" role="status">{labNotice}</p>}{labError && <p className="feedback error" role="alert">{labError}</p>}{labMemoryRetryId && <div className="feedback warning" role="alert"><strong>CRM conversation is saved; memory is pending.</strong><p>Retry Hindsight only; the conversation will not be recreated.</p><button className="secondary-button" onClick={() => void retryLabMemory()} disabled={labBusy}>{labBusy ? "Retrying…" : "Retry memory only"}</button></div>}
+                {labCustomer && <section className="timeline-section"><div className="panel-heading"><div><p className="eyebrow">SELECTED CRM CUSTOMER</p><h2>{labCustomer.customer.name} history</h2></div></div><div className="timeline-list">{labCustomer.conversations.map((conversation) => <article className="timeline-item" key={conversation.id}><div className="timeline-dot"/><div className="timeline-card"><div className="timeline-meta"><strong>{conversation.subject || `${conversation.channel} conversation`}</strong><span>{displayDate(conversation.occurred_at)}</span></div>{conversation.summary && <p>{conversation.summary}</p>}{conversation.transcript && <details><summary>View saved transcript</summary><p>{conversation.transcript}</p></details>}</div></article>)}{!labCustomer.conversations.length && <p className="empty-state">No CRM conversations for this customer yet.</p>}</div></section>}
+              </section>}
+            {showSyntheticDemo && <section className="synthetic-demo-wrap"><p className="eyebrow">SYNTHETIC DATA ONLY</p><MemoryDemo /></section>}
+          </>}
 
           <footer className="footer-note"><span className="status-dot"/> CRM data is scoped to the selected organization <span className="footer-divider">·</span> Hindsight stores contextual memory separately</footer>
         </div>

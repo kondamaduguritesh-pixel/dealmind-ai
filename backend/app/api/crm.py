@@ -1,6 +1,7 @@
 """Authenticated customer, deal, and conversation CRM endpoints."""
 
 import asyncio
+import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Generic, Literal, TypeVar
@@ -9,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
+from app.services.customer_history_chat import CustomerHistoryChatError, answer_customer_history_question
 from app.services.groq_transcript_analysis import analyze_transcript_with_groq
 from app.services.groq_transcript_analysis import GroqTranscriptAnalysisError
 from app.services.memory import HindsightMemoryService
@@ -204,6 +206,44 @@ class MeetingBriefResponse(BaseModel):
     question: str
     brief: str
     recalled_memories: list[dict[str, str]]
+    facts: list[dict[str, str]] = Field(default_factory=list)
+    recommendations: list[dict[str, str]] = Field(default_factory=list)
+    unknowns: list[str] = Field(default_factory=list)
+    evidence: list[dict[str, str]] = Field(default_factory=list)
+    memory_available: bool = True
+    memory_note: str | None = None
+
+
+class CustomerChatMessage(StrictRequest):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class CustomerChatRequest(StrictRequest):
+    question: str = Field(min_length=2, max_length=1000)
+    history: list[CustomerChatMessage] = Field(default_factory=list, max_length=12)
+
+
+class CustomerChatItem(BaseModel):
+    text: str
+    source_id: str
+    evidence_quote: str
+
+
+class CustomerChatEvidence(BaseModel):
+    source_id: str
+    kind: Literal["conversation", "deal", "memory"]
+    label: str
+
+
+class CustomerChatResponse(BaseModel):
+    customer_id: UUID
+    facts: list[CustomerChatItem]
+    recommendations: list[CustomerChatItem]
+    unknowns: list[str]
+    evidence: list[CustomerChatEvidence]
+    memory_available: bool
+    memory_note: str | None
 
 
 T = TypeVar("T")
@@ -257,6 +297,7 @@ class OverviewAnalytics(BaseModel):
     customers_by_lifecycle: list[CategoryAnalytics]
     customers_with_open_deals: int
     customers_without_open_deals: int
+    customers_requiring_follow_up: int
     deals_approaching_close: list[DealRecord]
     overdue_open_deals: list[DealRecord]
     recently_updated_deals: list[DealRecord]
@@ -401,6 +442,11 @@ async def get_overview_analytics(
         "customers_by_lifecycle": _category_counts([customer.get("lifecycle_stage") for customer in customers]),
         "customers_with_open_deals": len(customers_with_deals),
         "customers_without_open_deals": max(0, len(customers) - len(customers_with_deals)),
+        "customers_requiring_follow_up": len({
+            str(deal["customer_id"])
+            for deal in overdue
+            if deal.get("customer_id") is not None
+        }),
         "deals_approaching_close": [_deal_record(deal) for deal in sorted(approaching, key=lambda item: item["expected_close_date"])],
         "overdue_open_deals": [_deal_record(deal) for deal in sorted(overdue, key=lambda item: item["expected_close_date"])],
         "recently_updated_deals": [_deal_record(deal) for deal in updated[:5]],
@@ -683,19 +729,6 @@ async def create_conversation(
         if not deal_rows:
             raise HTTPException(status_code=404, detail="Active deal not found for this customer.")
 
-    try:
-        findings = await _analyze_transcript_without_blocking(payload.transcript)
-    except GroqTranscriptAnalysisError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    analysis = {
-        "customer_needs": [item.model_dump(mode="json") for item in findings.customer_needs],
-        "objections": [item.model_dump(mode="json") for item in findings.objections_and_risks],
-        "preferences": [item.model_dump(mode="json") for item in findings.preferences],
-        "commitments": [item.model_dump(mode="json") for item in findings.commitments],
-        "next_steps": [item.model_dump(mode="json") for item in findings.next_steps],
-        "suggested_action": findings.suggested_action.model_dump(mode="json"),
-    }
-
     body = {
         "organization_id": str(context.organization_id),
         "customer_id": str(customer_id),
@@ -705,8 +738,6 @@ async def create_conversation(
         "occurred_at": payload.occurred_at.isoformat().replace("+00:00", "Z"),
         "participants": payload.participants,
         "transcript": payload.transcript,
-        "summary": findings.summary,
-        "analysis": analysis,
         "source_uri": payload.source_uri,
         "external_id": payload.external_id,
     }
@@ -739,6 +770,41 @@ async def create_conversation(
         conversation = existing[0]
         response.status_code = status.HTTP_200_OK
 
+    analysis = conversation.get("analysis") or {}
+    if not conversation.get("summary") or not analysis:
+        try:
+            findings = await _analyze_transcript_without_blocking(payload.transcript)
+        except GroqTranscriptAnalysisError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "transcript_analysis_failed",
+                    "message": "The conversation transcript is saved in CRM, but Groq analysis failed.",
+                    "crm_saved": True,
+                    "analysis_complete": False,
+                    "conversation_id": conversation["id"],
+                    "conversation": conversation,
+                },
+            ) from exc
+        analysis = _serialize_transcript_analysis(findings)
+        analyzed_rows = await crm_request(
+            context,
+            "PATCH",
+            "conversations",
+            params={
+                "select": "*",
+                "organization_id": f"eq.{context.organization_id}",
+                "customer_id": f"eq.{customer_id}",
+                "id": f"eq.{conversation['id']}",
+            },
+            body={"summary": findings.summary, "analysis": analysis},
+            return_representation=True,
+        )
+        if not analyzed_rows:
+            raise HTTPException(status_code=502, detail="Conversation was saved but its analysis could not be stored.")
+        conversation = analyzed_rows[0]
+        analysis = conversation.get("analysis") or analysis
+
     try:
         bank_id = await asyncio.to_thread(
             _retain_crm_conversation,
@@ -747,7 +813,7 @@ async def create_conversation(
             str(conversation["id"]),
             customer.get("name") or "Customer",
             customer.get("company") or "Unknown company",
-            payload.transcript,
+            conversation.get("transcript") or payload.transcript,
         )
     except Exception as exc:
         raise HTTPException(
@@ -920,27 +986,205 @@ async def create_customer_brief(
         "customer_name": customer.get("name") or "Customer",
         "company": customer.get("company") or "Unknown company",
     }
+    conversations, deals = await asyncio.gather(
+        crm_request(context, "GET", "conversations", params={
+            "select": "id,subject,channel,occurred_at,transcript,analysis",
+            "organization_id": f"eq.{context.organization_id}",
+            "customer_id": f"eq.{customer_id}", "order": "occurred_at.desc", "limit": "20",
+        }),
+        crm_request(context, "GET", "deals", params={
+            "select": "id,title,stage,status,value,currency_code,probability_percent,expected_close_date",
+            "organization_id": f"eq.{context.organization_id}",
+            "customer_id": f"eq.{customer_id}", "deleted_at": "is.null", "order": "updated_at.desc", "limit": "50",
+        }),
+    )
+    sources: list[dict[str, str]] = []
+    labels: dict[str, dict[str, str]] = {}
+    for conversation in conversations:
+        source_id = f"conversation:{conversation['id']}"
+        source_text = (
+            f"Subject: {conversation.get('subject') or conversation.get('channel') or 'Conversation'}\n"
+            f"Date: {conversation.get('occurred_at') or 'unknown'}\n"
+            f"Transcript excerpt: {(conversation.get('transcript') or '')[:5000]}\n"
+            f"Structured analysis (quotes must still be grounded in the transcript): {json.dumps(conversation.get('analysis') or {}, ensure_ascii=False)}"
+        )
+        sources.append({"source_id": source_id, "text": source_text})
+        labels[source_id] = {"source_id": source_id, "kind": "conversation", "label": f"Conversation · {conversation.get('occurred_at') or 'undated'}"}
+    for deal in deals:
+        source_id = f"deal:{deal['id']}"
+        source_text = (
+            f"Deal: {deal.get('title')}\nStage: {deal.get('stage')}\nStatus: {deal.get('status')}\n"
+            f"Value: {deal.get('value')} {deal.get('currency_code') or ''}\n"
+            f"Probability: {deal.get('probability_percent')}%\nExpected close: {deal.get('expected_close_date')}"
+        )
+        sources.append({"source_id": source_id, "text": source_text})
+        labels[source_id] = {"source_id": source_id, "kind": "deal", "label": str(deal.get("title") or "Deal")}
+    memory_available = True
+    memory_note = None
+    try:
+        memories = await asyncio.to_thread(_recall_crm_customer, memory_args, payload.question)
+    except Exception:
+        memories = []
+        memory_available = False
+        memory_note = "Hindsight is unavailable; this brief uses CRM records only."
+    for index, memory in enumerate(memories):
+        source_id = f"memory:{index}"
+        sources.append({"source_id": source_id, "text": memory["text"]})
+        labels[source_id] = {"source_id": source_id, "kind": "memory", "label": f"Hindsight memory {index + 1}"}
     query = (
-        f"For {memory_args['customer_name']} at {memory_args['company']}: {payload.question} "
-        "Use only details supported by stored history. Identify unknowns instead of guessing."
+        f"Prepare a meeting brief for {memory_args['customer_name']} at {memory_args['company']}. "
+        f"Question: {payload.question}. Summarize the customer overview, latest recorded needs and objections, "
+        "budget/pricing evidence, stakeholders, commitments, deal status and risks, unanswered questions, "
+        "discussion topics and next steps. Keep recorded facts separate from recommendations."
     )
     try:
-        memories = await asyncio.to_thread(
-            _recall_crm_customer, memory_args, query
+        result = await asyncio.to_thread(
+            answer_customer_history_question,
+            question=query,
+            history=[],
+            evidence=sources,
         )
-        brief = await asyncio.to_thread(
-            _reflect_crm_customer, memory_args, query
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="Hindsight could not prepare the customer brief.",
-        ) from exc
+    except CustomerHistoryChatError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    sections = [
+        "## Recorded facts\n" + "\n".join(f"- {item['text']} — ‘{item['evidence_quote']}’" for item in result["facts"]),
+        "## Suggested discussion and next steps\n" + "\n".join(f"- {item['text']} — based on ‘{item['evidence_quote']}’" for item in result["recommendations"]),
+        "## Unknown or missing information\n" + "\n".join(f"- {item}" for item in result["unknowns"]),
+    ]
+    brief = "\n\n".join(section for section in sections if section.splitlines()[-1:])
     return {
         "customer_id": customer_id,
         "question": payload.question,
         "brief": brief,
         "recalled_memories": memories,
+        "facts": result["facts"],
+        "recommendations": result["recommendations"],
+        "unknowns": result["unknowns"],
+        "evidence": [labels[item["source_id"]] for item in result["evidence"]],
+        "memory_available": memory_available,
+        "memory_note": memory_note,
+    }
+
+
+@router.post("/customers/{customer_id}/chat", response_model=CustomerChatResponse)
+async def chat_about_customer_history(
+    customer_id: UUID,
+    payload: CustomerChatRequest,
+    context: CRMContext = Depends(get_crm_context),
+) -> dict[str, Any]:
+    """Answer with exact citations from this authorized customer's records."""
+    customer_rows = await crm_request(
+        context,
+        "GET",
+        "customers",
+        params={
+            "select": "id,name,company",
+            "organization_id": f"eq.{context.organization_id}",
+            "id": f"eq.{customer_id}",
+        },
+    )
+    if not customer_rows:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    customer = customer_rows[0]
+    conversations, deals = await asyncio.gather(
+        crm_request(
+            context,
+            "GET",
+            "conversations",
+            params={
+                "select": "id,subject,channel,occurred_at,transcript,analysis",
+                "organization_id": f"eq.{context.organization_id}",
+                "customer_id": f"eq.{customer_id}",
+                "order": "occurred_at.desc",
+                "limit": "20",
+            },
+        ),
+        crm_request(
+            context,
+            "GET",
+            "deals",
+            params={
+                "select": "id,title,stage,status,value,currency_code,probability_percent,expected_close_date",
+                "organization_id": f"eq.{context.organization_id}",
+                "customer_id": f"eq.{customer_id}",
+                "deleted_at": "is.null",
+                "order": "updated_at.desc",
+                "limit": "50",
+            },
+        ),
+    )
+
+    sources: list[dict[str, str]] = []
+    source_labels: dict[str, dict[str, str]] = {}
+    for conversation in conversations:
+        source_id = f"conversation:{conversation['id']}"
+        transcript_excerpt = (conversation.get("transcript") or "")[:5000]
+        analysis = conversation.get("analysis") or {}
+        source_text = (
+            f"Subject: {conversation.get('subject') or conversation.get('channel') or 'Conversation'}\n"
+            f"Date: {conversation.get('occurred_at') or 'unknown'}\n"
+            f"Transcript excerpt: {transcript_excerpt}\n"
+            f"Structured analysis (quotes must still be grounded in the transcript): {json.dumps(analysis, ensure_ascii=False)}"
+        )
+        sources.append({"source_id": source_id, "text": source_text})
+        source_labels[source_id] = {
+            "source_id": source_id,
+            "kind": "conversation",
+            "label": f"{conversation.get('subject') or 'Conversation'} · {conversation.get('occurred_at') or 'undated'}",
+        }
+    for deal in deals:
+        source_id = f"deal:{deal['id']}"
+        source_text = (
+            f"Deal: {deal.get('title')}\nStage: {deal.get('stage')}\nStatus: {deal.get('status')}\n"
+            f"Value: {deal.get('value')} {deal.get('currency_code') or ''}\n"
+            f"Probability: {deal.get('probability_percent')}%\nExpected close: {deal.get('expected_close_date')}"
+        )
+        sources.append({"source_id": source_id, "text": source_text})
+        source_labels[source_id] = {"source_id": source_id, "kind": "deal", "label": str(deal.get("title") or "Deal")}
+
+    memory_available = True
+    memory_note: str | None = None
+    memory_args = {
+        "organization_id": str(context.organization_id),
+        "customer_id": str(customer_id),
+        "customer_name": customer.get("name") or "Customer",
+        "company": customer.get("company") or "Unknown company",
+    }
+    try:
+        memories = await asyncio.to_thread(
+            _recall_crm_customer,
+            memory_args,
+            f"{payload.question} Focus only on this customer's own history.",
+        )
+    except Exception:
+        memory_available = False
+        memory_note = "Hindsight is unavailable right now; this answer can use CRM records only."
+        memories = []
+    for index, memory in enumerate(memories):
+        source_id = f"memory:{index}"
+        sources.append({"source_id": source_id, "text": memory["text"]})
+        source_labels[source_id] = {
+            "source_id": source_id,
+            "kind": "memory",
+            "label": f"Hindsight {memory.get('type') or 'memory'} {index + 1}",
+        }
+
+    try:
+        answer = await asyncio.to_thread(
+            answer_customer_history_question,
+            question=payload.question,
+            history=[message.model_dump() for message in payload.history],
+            evidence=sources,
+        )
+    except CustomerHistoryChatError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    cited_sources = [source_labels[item["source_id"]] for item in answer["evidence"]]
+    return {
+        "customer_id": customer_id,
+        **answer,
+        "evidence": cited_sources,
+        "memory_available": memory_available,
+        "memory_note": memory_note,
     }
 
 
@@ -964,6 +1208,27 @@ def _retain_crm_conversation(
         )
     finally:
         service.close()
+
+
+def _serialize_transcript_analysis(findings: Any) -> dict[str, Any]:
+    return {
+        "customer_needs": [item.model_dump(mode="json") for item in findings.customer_needs],
+        "objections": [item.model_dump(mode="json") for item in findings.objections_and_risks],
+        "preferences": [item.model_dump(mode="json") for item in findings.preferences],
+        "commitments": [item.model_dump(mode="json") for item in findings.commitments],
+        "next_steps": [item.model_dump(mode="json") for item in findings.next_steps],
+        "budgets_and_pricing": [item.model_dump(mode="json") for item in findings.budgets_and_pricing],
+        "competitors": [item.model_dump(mode="json") for item in findings.competitors],
+        "buying_signals": [item.model_dump(mode="json") for item in findings.buying_signals],
+        "stakeholders": [item.model_dump(mode="json") for item in findings.stakeholders],
+        "technical_requirements": [item.model_dump(mode="json") for item in findings.technical_requirements],
+        "security_requirements": [item.model_dump(mode="json") for item in findings.security_requirements],
+        "timelines": [item.model_dump(mode="json") for item in findings.timelines],
+        "purchase_intent": [item.model_dump(mode="json") for item in findings.purchase_intent],
+        "risks_and_blockers": [item.model_dump(mode="json") for item in findings.risks_and_blockers],
+        "unanswered_questions": [item.model_dump(mode="json") for item in findings.unanswered_questions],
+        "suggested_action": findings.suggested_action.model_dump(mode="json"),
+    }
 
 
 async def _analyze_transcript_without_blocking(transcript: str):
