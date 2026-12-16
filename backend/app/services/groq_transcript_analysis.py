@@ -16,6 +16,56 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+ANALYSIS_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        **{
+            field: {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string"},
+                        "evidence": {"type": "array", "items": {"type": "string"}},
+                        "certainty": {"type": "string", "enum": ["explicit", "inferred"]},
+                    },
+                    "required": ["text", "evidence", "certainty"],
+                    "additionalProperties": False,
+                },
+            }
+            for field in (
+                "customer_needs",
+                "preferences",
+                "objections_and_risks",
+                "commitments",
+                "next_steps",
+            )
+        },
+        "suggested_action": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string"},
+                "rationale": {"type": "string"},
+                "evidence": {"type": "array", "items": {"type": "string"}},
+                "certainty": {"type": "string", "enum": ["explicit", "inferred"]},
+            },
+            "required": ["action", "rationale", "evidence", "certainty"],
+            "additionalProperties": False,
+        },
+    },
+    "required": [
+        "summary",
+        "customer_needs",
+        "preferences",
+        "objections_and_risks",
+        "commitments",
+        "next_steps",
+        "suggested_action",
+    ],
+    "additionalProperties": False,
+}
+
 
 class GroqTranscriptAnalysisError(RuntimeError):
     """Raised when Groq analysis cannot be completed safely."""
@@ -41,9 +91,16 @@ def analyze_transcript_with_groq(transcript: str) -> TranscriptAnalysisResponse:
     try:
         client = Groq(api_key=api_key)
         completion = client.chat.completions.create(
-            model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
             temperature=0,
-            response_format={"type": "json_object"},
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "transcript_analysis",
+                    "strict": True,
+                    "schema": ANALYSIS_JSON_SCHEMA,
+                },
+            },
             messages=[
                 {
                     "role": "system",
