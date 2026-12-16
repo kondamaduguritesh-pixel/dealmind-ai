@@ -4,7 +4,6 @@ import hashlib
 import os
 import re
 from dataclasses import dataclass
-from uuid import uuid4
 
 from hindsight_client import Hindsight
 
@@ -18,21 +17,20 @@ class MemoryEvidence:
 
 
 class HindsightMemoryService:
-    """Retain, recall, and reflect over customer-isolated Hindsight banks.
-
-    The configured organization is fixed for this demo service instance. A
-    deterministic bank ID is derived from that organization and the customer
-    identity so each customer has an independent memory namespace.
-    """
+    """Retain, recall, and reflect over customer-isolated Hindsight banks."""
 
     def __init__(self, client: Hindsight | None = None) -> None:
         api_key = os.getenv("HINDSIGHT_API_KEY")
         if client is None and not api_key:
             raise RuntimeError("Hindsight is not configured on the backend.")
 
-        self.organization_id = os.getenv("HINDSIGHT_ORGANIZATION_ID", "dealmind-demo-org")
+        self.organization_id = os.getenv(
+            "HINDSIGHT_ORGANIZATION_ID", "dealmind-demo-org"
+        )
         self.client = client or Hindsight(
-            base_url=os.getenv("HINDSIGHT_BASE_URL", "https://api.hindsight.vectorize.io"),
+            base_url=os.getenv(
+                "HINDSIGHT_BASE_URL", "https://api.hindsight.vectorize.io"
+            ),
             api_key=api_key,
             timeout=30.0,
         )
@@ -46,13 +44,50 @@ class HindsightMemoryService:
             or "demo-org"
         )
         identity = (
-            f"{self.organization_id}|{company.strip().lower()}|{customer_name.strip().lower()}"
+            f"{self.organization_id}|{company.strip().lower()}|"
+            f"{customer_name.strip().lower()}"
         )
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
         return f"dealmind-{organization_slug}-{digest}"
 
-    def retain(self, customer_name: str, company: str, transcript: str) -> str:
-        """Ensure the customer's bank and retain one conversation."""
+    def demo_conversation_document_id(
+        self,
+        customer_name: str,
+        company: str,
+        transcript: str,
+        conversation_id: str | None = None,
+    ) -> str:
+        """Return a stable document ID for retries/updates of one demo conversation.
+
+        Callers should send the same conversation_id when retrying or revising
+        the same conversation. If omitted, identical normalized transcript
+        submissions for the same customer resolve to the same document ID.
+        """
+        customer_identity = (
+            f"{self.organization_id}|{company.strip().lower()}|"
+            f"{customer_name.strip().lower()}|"
+        )
+        stable_key = conversation_id or hashlib.sha256(
+            " ".join(transcript.split()).encode("utf-8")
+        ).hexdigest()
+        digest = hashlib.sha256(
+            f"{customer_identity}{stable_key}".encode("utf-8")
+        ).hexdigest()[:32]
+        return f"demo-conversation-{digest}"
+
+    def retain(
+        self,
+        customer_name: str,
+        company: str,
+        transcript: str,
+        conversation_id: str | None = None,
+    ) -> str:
+        """Retain or update one conversation in the customer's memory bank.
+
+        Reusing conversation_id reuses the Hindsight document_id. This relies
+        on Hindsight's retain operation replacing/upserting content for an
+        existing document_id, matching the behavior tested by the CRM path.
+        """
         bank_id = self.customer_bank_id(customer_name, company)
         self.client.create_bank(
             bank_id=bank_id,
@@ -63,15 +98,19 @@ class HindsightMemoryService:
                 "configured DealMind demo organization."
             ),
         )
+        document_id = self.demo_conversation_document_id(
+            customer_name, company, transcript, conversation_id
+        )
         self.client.retain(
             bank_id=bank_id,
             content=(
                 f"Customer: {customer_name}\n"
                 f"Company: {company}\n"
+                f"Conversation ID: {conversation_id or 'transcript-fingerprint'}\n"
                 f"Conversation transcript:\n{transcript}"
             ),
             context="DealMind sales conversation; use as customer-specific historical evidence.",
-            document_id=f"demo-conversation-{uuid4().hex}",
+            document_id=document_id,
             retain_async=False,
         )
         return bank_id
@@ -136,7 +175,9 @@ class HindsightMemoryService:
         bank_id = self.ensure_crm_customer_bank(
             organization_id, customer_id, customer_name, company
         )
-        result = self.client.recall(bank_id=bank_id, query=query, budget="mid", max_tokens=2500)
+        result = self.client.recall(
+            bank_id=bank_id, query=query, budget="mid", max_tokens=2500
+        )
         return [
             MemoryEvidence(type=getattr(item, "type", "unknown"), text=item.text)
             for item in result.results
@@ -162,10 +203,14 @@ class HindsightMemoryService:
         )
         return result.text
 
-    def recall(self, customer_name: str, company: str, query: str) -> list[MemoryEvidence]:
+    def recall(
+        self, customer_name: str, company: str, query: str
+    ) -> list[MemoryEvidence]:
         """Return recalled customer memories in a UI-friendly evidence shape."""
         bank_id = self.customer_bank_id(customer_name, company)
-        result = self.client.recall(bank_id=bank_id, query=query, budget="mid", max_tokens=2500)
+        result = self.client.recall(
+            bank_id=bank_id, query=query, budget="mid", max_tokens=2500
+        )
         return [
             MemoryEvidence(type=getattr(item, "type", "unknown"), text=item.text)
             for item in result.results

@@ -10,6 +10,9 @@ class ConversationInput(BaseModel):
     customer_name: str = Field(min_length=1, max_length=120)
     company: str = Field(min_length=1, max_length=160)
     transcript: str = Field(min_length=20, max_length=30000)
+    # Reuse this value when retrying or revising the same conversation.
+    # Optional to preserve compatibility with existing frontend clients.
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class MeetingBriefInput(BaseModel):
@@ -31,17 +34,25 @@ def get_hindsight_service() -> HindsightMemoryService:
 
 @router.post("/conversations", status_code=201)
 def retain_demo_conversation(payload: ConversationInput) -> dict[str, str]:
-    """Retain a synthetic sales conversation for the hackathon memory demo."""
+    """Retain or update a synthetic sales conversation in Hindsight."""
     service = get_hindsight_service()
     try:
-        bank_id = service.retain(payload.customer_name, payload.company, payload.transcript)
+        bank_id = service.retain(
+            payload.customer_name,
+            payload.company,
+            payload.transcript,
+            conversation_id=payload.conversation_id,
+        )
         return {
             "status": "retained",
             "bank_id": bank_id,
             "message": "Conversation sent to Hindsight for memory processing.",
         }
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Hindsight could not retain this conversation.") from exc
+        raise HTTPException(
+            status_code=502,
+            detail="Hindsight could not retain this conversation.",
+        ) from exc
     finally:
         service.close()
 
@@ -68,6 +79,9 @@ def create_demo_meeting_brief(payload: MeetingBriefInput) -> dict[str, object]:
             "bank_id": bank_id,
         }
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Hindsight could not prepare the meeting brief.") from exc
+        raise HTTPException(
+            status_code=502,
+            detail="Hindsight could not prepare the meeting brief.",
+        ) from exc
     finally:
         service.close()
