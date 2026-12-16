@@ -49,7 +49,7 @@ create table public.deals (
   value numeric(18,2) check (value is null or value >= 0),
   currency_code text check (currency_code is null or currency_code ~ '^[A-Z]{3}$'),
   probability_percent numeric(5,2) check (probability_percent is null or probability_percent between 0 and 100),
-  expected_close_at timestamptz,
+  expected_close_date date,
   owner_id uuid,
   external_id text,
   created_at timestamptz not null default now(),
@@ -91,7 +91,7 @@ create table public.conversations (
 
 create index customers_org_name_idx on public.customers (organization_id, name);
 create index deals_org_customer_stage_idx on public.deals (organization_id, customer_id, stage);
-create index deals_org_close_idx on public.deals (organization_id, expected_close_at);
+create index deals_org_close_date_idx on public.deals (organization_id, expected_close_date);
 create index conversations_org_customer_time_idx on public.conversations (organization_id, customer_id, occurred_at desc);
 create index conversations_org_deal_time_idx on public.conversations (organization_id, deal_id, occurred_at desc);
 
@@ -144,10 +144,10 @@ alter table public.customers enable row level security;
 alter table public.deals enable row level security;
 alter table public.conversations enable row level security;
 
-create policy organizations_member_read on public.organizations for select
+create policy organizations_member_read on public.organizations for select to authenticated
   using (exists (select 1 from public.organization_memberships m
     where m.organization_id = organizations.id and m.user_id = auth.uid()));
-create policy memberships_self_read on public.organization_memberships for select
+create policy memberships_self_read on public.organization_memberships for select to authenticated
   using (user_id = auth.uid());
 
 create policy customers_member_read on public.customers for select to authenticated
@@ -185,3 +185,24 @@ create policy conversations_member_update on public.conversations for update to 
     where m.organization_id = conversations.organization_id and m.user_id = auth.uid()))
   with check (exists (select 1 from public.organization_memberships m
     where m.organization_id = conversations.organization_id and m.user_id = auth.uid()));
+
+-- Remove any inherited/default table access first. anon gets no CRM or tenant
+-- metadata access. Authenticated users can read tenant metadata and read,
+-- insert, and update CRM records; absence of CRM DELETE grants is intentional.
+revoke all on table public.organizations, public.organization_memberships,
+  public.customers, public.deals, public.conversations
+  from public, anon, authenticated, service_role;
+
+grant usage on schema public to authenticated, service_role;
+grant select on table public.organizations, public.organization_memberships
+  to authenticated;
+grant select, insert, update on table public.customers, public.deals, public.conversations
+  to authenticated;
+
+-- Trusted backend provisioning: organization creation and membership lifecycle.
+grant select, insert, update on table public.organizations to service_role;
+grant select, insert, update, delete on table public.organization_memberships to service_role;
+-- Trusted backend CRM operations remain read/create/update; hard deletion is
+-- reserved for database-owner maintenance and is not granted to service_role.
+grant select, insert, update on table public.customers, public.deals, public.conversations
+  to service_role;

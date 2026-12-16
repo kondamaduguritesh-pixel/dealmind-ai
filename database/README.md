@@ -8,23 +8,15 @@ for contextual memory. Do not store Hindsight memories in these tables.
 `migrations/202612160001_crm_foundation.sql` defines `organizations`,
 `organization_memberships`, `customers`, `deals`, and `conversations`.
 
-## Applying the migration
+## Migration status and application
 
-1. Create or select the team's Supabase project. This repository does not yet
-   contain Supabase CLI configuration, so the SQL Editor is the setup path
-   until the team adopts CLI migrations.
-2. Open **SQL Editor** in the Supabase Dashboard and create a new query.
-3. Paste the complete contents of
-   `database/migrations/202612160001_crm_foundation.sql` and run it once.
-4. In **Table Editor**, confirm all five tables exist. In the database policy
-   view, confirm RLS is enabled and that CRM tables have member `SELECT`,
-   `INSERT`, and `UPDATE` policies, with no member `DELETE` policies.
-5. Provision organizations and memberships through a trusted admin/server
-   workflow. The migration intentionally has no end-user policy for creating
-   organizations or granting membership.
-6. Before using CRM data, verify with synthetic users in separate
-   organizations that each can only read and mutate its own records. Use
-   authenticated sessions for this check; a service-role key bypasses RLS.
+This bootstrap migration has **not** been applied to Supabase. Do not run it in
+the SQL Editor yet. After project-lead review, apply it once through the team's
+approved migration workflow, then verify all five tables, their RLS policies,
+and grants. Provision organizations and memberships through trusted backend
+operations; authenticated users have no organization or membership write
+grants. Verify tenant isolation using synthetic authenticated users in separate
+organizations, not a service-role client.
 
 The migration is a one-time bootstrap and is not idempotent for the CRM tables
 and policies. Do not run it a second time on a database where it succeeded.
@@ -52,11 +44,21 @@ and policies. Do not run it a second time on a database where it succeeded.
   organizations or grant memberships.
 - Amounts require an explicit three-letter uppercase currency code. Times use
   PostgreSQL `timestamptz` and API responses should serialize them in UTC.
+  `deals.expected_close_date` is a calendar `date`, matching the API contract's
+  close-date semantics; its index is organization-scoped.
+- Explicit table grants reinforce RLS: `anon` receives no access;
+  `authenticated` receives `SELECT`, `INSERT`, and `UPDATE` on CRM tables and
+  no `DELETE`; `service_role` receives only organization provisioning and CRM
+  read/create/update grants. It can delete membership rows for controlled
+  offboarding, subject to deal-owner foreign keys.
 - `conversations.transcript`, `summary`, and structured `analysis` are CRM
   source/analysis fields. Contextual Hindsight memories remain in Hindsight.
 
 No Supabase project or credentials are configured by this schema migration.
-Keep the service-role key server-side and out of source control.
+`service_role` bypasses RLS, so keep its key server-side and use it only for
+trusted backend provisioning and maintenance. Its table grants still limit
+operations; it has no CRM `DELETE` grant. Database-owner access can bypass
+those grants and must be reserved for controlled maintenance.
 
 ## Assumptions for review
 
@@ -65,9 +67,9 @@ Keep the service-role key server-side and out of source control.
 - The SQL column `deals.owner_id` maps to the API contract's
   `owner_user_id`; the backend should map the names or the API contract should
   be updated by its owner.
-- A deal cannot be hard-deleted while any conversation references it. Even
-  after conversations are reassigned or removed, member clients still cannot
-  hard-delete deals; trusted service-role maintenance can bypass RLS.
+- A deal cannot be hard-deleted while any conversation references it. Member
+  clients and `service_role` have no CRM `DELETE` grant; hard deletion requires
+  controlled database-owner maintenance after preserving related evidence.
 - If this bootstrap migration has already been applied to a shared database,
   ship these changes as a new forward migration instead of rerunning this file.
 
