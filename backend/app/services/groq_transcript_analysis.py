@@ -89,7 +89,11 @@ def analyze_transcript_with_groq(transcript: str) -> TranscriptAnalysisResponse:
     from app.api.conversation_intelligence import TranscriptAnalysisResponse
 
     try:
-        client = Groq(api_key=api_key)
+        client = Groq(
+            api_key=api_key,
+            timeout=float(os.getenv("GROQ_TIMEOUT_SECONDS", "30")),
+            max_retries=0,
+        )
         completion = client.chat.completions.create(
             model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
             temperature=0,

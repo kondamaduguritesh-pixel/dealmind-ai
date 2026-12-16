@@ -74,3 +74,28 @@ those grants and must be reserved for controlled maintenance.
 - If this bootstrap migration has already been applied to a shared database,
   ship these changes as a new forward migration instead of rerunning this file.
 
+## Supabase Auth registration
+
+`migrations/202612160002_auth_registration_profiles.sql` adds the registration
+profile, database-enforced unique username/email/mobile indexes, and the
+`ensure_personal_workspace()` function. Apply it once, after the CRM foundation
+migration. It is a forward migration; do not edit or rerun the applied CRM
+bootstrap. New registrations must supply a lowercase-compatible username,
+email, and E.164 mobile number (for example `+14155552671`). Email and mobile
+uniqueness are enforced in the database, including when the user chooses the
+other channel for OTP verification.
+
+In Supabase Dashboard → Authentication → Providers, enable Email signups and
+email confirmations. The default Supabase confirmation email sends a link; the
+app also accepts an OTP if the project uses an OTP email template. Customizing
+email templates may require configuring SMTP, depending on the Supabase plan.
+Add the frontend origin to Supabase Auth's allowed redirect URLs so confirmation
+links return to the app. To offer SMS verification, enable Phone signups and
+configure an SMS provider first; SMS delivery is not available until that
+provider is set up. Keep its credentials in Supabase's provider settings, never
+in the frontend. Registration verifies either email or mobile, then signs in
+with that verified contact and password.
+After verification, the database RPC creates a personal workspace for a user
+who has no existing membership; it never grants membership in another user's
+organization. Existing invited users retain their current memberships.
+
