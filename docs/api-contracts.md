@@ -30,6 +30,36 @@ Stores the transcript in Hindsight using retain. Returns `status`, `bank_id`, an
 
 Uses Hindsight recall and reflect. Returns a generated brief plus the retrieved memories for evidence inspection. Reflect may rely on the LLM/provider configured for the Hindsight Cloud bank.
 
+## Conversation intelligence (synthetic/demo workflow)
+
+`POST /api/v1/conversations/analyze`
+
+Analyzes a supplied transcript locally using phrase matching. This endpoint does not call an LLM, Hindsight, or CRM and does not persist data. Findings cite verbatim transcript sentences. `certainty` is `explicit` when a quote directly states the finding and `inferred` for the suggested sales action. Empty detection results mean no matching evidence was found; they do not prove the topic was absent.
+
+Request:
+
+```json
+{
+  "transcript": "Customer: We need single sign-on and prefer a monthly plan. The quoted price is above our budget. I will send the security questionnaire by Friday."
+}
+```
+
+Response (shape):
+
+```json
+{
+  "summary": "Customer: We need single sign-on and prefer a monthly plan. The quoted price is above our budget. I will send the security questionnaire by Friday.",
+  "customer_needs": [{"text": "Customer: We need single sign-on and prefer a monthly plan.", "evidence": ["Customer: We need single sign-on and prefer a monthly plan."], "certainty": "explicit"}],
+  "preferences": [{"text": "Customer: We need single sign-on and prefer a monthly plan.", "evidence": ["Customer: We need single sign-on and prefer a monthly plan."], "certainty": "explicit"}],
+  "objections_and_risks": [{"text": "The quoted price is above our budget.", "evidence": ["The quoted price is above our budget."], "certainty": "explicit"}],
+  "commitments": [{"text": "I will send the security questionnaire by Friday.", "evidence": ["I will send the security questionnaire by Friday."], "certainty": "explicit"}],
+  "next_steps": [{"text": "I will send the security questionnaire by Friday.", "evidence": ["I will send the security questionnaire by Friday."], "certainty": "explicit"}],
+  "suggested_action": {"action": "Address the stated objection and confirm what would resolve it.", "rationale": "The transcript contains an explicit concern or risk; clarify its impact and resolution before advancing.", "evidence": ["The quoted price is above our budget."], "certainty": "inferred"}
+}
+```
+
+Invalid/missing transcript input returns FastAPI's standard `422` validation response. A valid transcript with no detected items returns empty arrays and a general discovery action with no evidence.
+
 ## Planned shared entities
 
 - **Customer:** `id`, `name`, `company`, `email`, `industry`, `created_at`
