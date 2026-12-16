@@ -107,11 +107,19 @@ The evidence arrays contain transcript-backed findings; their exact contents dep
 ## Planned shared entities
 
 - **Customer:** `id`, `name`, `company`, `email`, `industry`, `created_at`
-- **Deal:** `id`, `customer_id`, `title`, `value`, `currency`, `stage`, `status`, `expected_close_date`
-- **Conversation:** `id`, `customer_id`, `deal_id`, `transcript`, `summary`, `analysis`, `created_at`
+- **Deal:** `id`, `customer_id`, `owner_user_id` (nullable), `title`, `value`, `currency_code`, `stage`, `status`, `expected_close_date` (nullable calendar date, `YYYY-MM-DD`), `deleted_at` (nullable ISO 8601 UTC timestamp)
+- **Conversation:** `id`, `customer_id`, `deal_id` (nullable), `channel`, `occurred_at` (ISO 8601 UTC timestamp), `transcript`, `summary`, `analysis`, `created_at`
 - **Analysis:** `summary`, `customer_needs[]`, `objections[]`, `preferences[]`, `commitments[]`, `next_steps[]`
 - **Recommendation:** `id`, `customer_id`, `deal_id`, `action`, `rationale`, `evidence[]`, `created_at`
 - **Memory evidence:** `source_type`, `source_id`, `content`, `observed_at`; include attribution so recommendations can be traced to prior interactions/outcomes.
+
+## CRM permissions and lifecycle
+
+Authenticated organization members may read, create, and update CRM records belonging to their organizations. Row Level Security must enforce membership; the server derives the authorized organization and clients must not choose an organization scope as authorization. Members currently have the same CRM permissions; there is no member hard-delete access.
+
+A deal's `owner_user_id` may be null while unassigned. When set, the user must belong to the same organization as the deal. The database may store this as `deals.owner_id`; the API exposes `owner_user_id`.
+
+Deals are soft-deleted by setting `deleted_at`. Normal deal lists exclude soft-deleted rows, while linked conversation history and Hindsight evidence are retained. Hard deletion is restricted; the conversation-to-deal foreign key must prevent cascading deletion of conversations.
 
 ## Planned endpoints
 
