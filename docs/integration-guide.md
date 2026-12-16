@@ -54,9 +54,30 @@ cd frontend
 npm run dev
 ```
 
-The frontend expects the API at `http://localhost:8000` unless configured otherwise. Use the synthetic demo workflow for integration until authentication and organization-scoped CRM access are implemented.
+The frontend expects the API at `http://localhost:8000` unless configured otherwise. The authenticated CRM workspace is the real-data flow; the optional Conversation Lab synthetic demo must use synthetic details only.
 
 The backend reads `APP_CORS_ORIGINS` from `backend/.env` as a comma-separated list. Keep `http://localhost:3000` for local development and add the deployed frontend origin when deploying; do not use `*` while credentials are enabled.
+
+## Current integrated workflows
+
+- Supabase Auth validates the browser session. The backend validates the bearer
+  token and resolves the selected organization from the caller's memberships.
+- CRM customer and deal CRUD, pagination, and analytics use the caller token so
+  Supabase RLS applies to the database requests.
+- Conversation Lab selects a customer from the authenticated organization's
+  CRM directory. The API derives organization/customer identity from the
+  authorized request and stores Hindsight memory in a stable bank keyed by
+  organization and customer IDs.
+- Customer meeting briefs and history chat are authorized by the same CRM
+  customer lookup. The history assistant combines that customer's recent CRM
+  evidence with only that customer's Hindsight bank, and checks generated
+  citations against exact source excerpts.
+- If Hindsight retention fails after a CRM conversation insert, use the
+  memory-only retry endpoint with the saved conversation ID; do not submit the
+  transcript again.
+- The database migration files are historical artifacts. Apply each migration
+  only once in order to the intended Supabase project; do not rerun an applied
+  migration or reset a database containing project data.
 
 ## Branch handoff
 

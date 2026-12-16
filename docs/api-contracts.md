@@ -165,8 +165,17 @@ with HTTP 201. If Hindsight retention fails after the CRM insert, the endpoint
 returns HTTP 502 with a structured partial-success body containing the saved
 conversation and analysis, so the UI can show the CRM record without asking the
 user to submit it again. Analysis uses the configured server-side Groq provider
-and validates every quoted finding against the source transcript. Hindsight
+and extracts needs, preferences, objections, commitments, follow-up steps,
+budget/pricing, competitors, buying signals, stakeholders, technical and security
+requirements, timelines, purchase intent, risks, and unanswered questions. Every
+finding's quoted evidence is validated against the source transcript. Hindsight
 memories are never written to Supabase.
+
+Conversation creation persists the transcript before calling Groq. If Groq is
+unavailable, the API returns HTTP 503 with `code: "transcript_analysis_failed"`,
+`crm_saved: true`, and the saved conversation. Retry the same submission using
+the same `external_id`; the existing record is reused and analysis is attempted
+again. The user must not lose the transcript when the provider is unavailable.
 
 Clients send a stable `external_id` as the conversation idempotency key. If a
 request is repeated after an ambiguous network failure, the backend returns the
@@ -191,6 +200,16 @@ session; SMS verification uses an OTP.
 and returns `customer_id`, `question`, `brief`, and `recalled_memories` with
 `type` and `text` evidence fields. Both recall and reflection use the same
 organization/customer Hindsight bank as conversation retention.
+
+`POST /api/v1/customers/{customer_id}/chat` accepts a question and up to 12
+session-only user/assistant messages. It loads recent conversations and active
+deals only for the path customer and authorized organization, then recalls that
+customer's Hindsight bank. The response separates cited `facts`, cited
+`recommendations`, and `unknowns`; every included claim must cite a source ID
+and an exact quote present in its source. Unsupported or mismatched citations
+are omitted. If Hindsight is unavailable, CRM-only evidence may still be used
+and `memory_available` is false. If no evidence exists, the endpoint returns a
+clear unknown without asking the model to invent an answer.
 
 Customer create body:
 
@@ -250,7 +269,7 @@ does not match one of the caller's memberships returns `403`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/v1/analytics/overview` | Compute organization-scoped dashboard counts, stage totals, currency-aware pipeline values, and close-date alerts |
+| GET | `/api/v1/analytics/overview` | Compute organization-scoped dashboard counts, stage totals, currency-aware pipeline values, customers with overdue deals, and close-date alerts |
 | GET | `/api/v1/customers` | List customers in the authenticated organization |
 | POST | `/api/v1/customers` | Create a customer |
 | PATCH | `/api/v1/customers/{customer_id}` | Update a customer in the authenticated organization |
@@ -263,6 +282,7 @@ does not match one of the caller's memberships returns `403`.
 | PATCH | `/api/v1/customers/{customer_id}/conversations/{conversation_id}` | Update conversation metadata; transcript and derived analysis are immutable after retention |
 | POST | `/api/v1/customers/{customer_id}/conversations/{conversation_id}/memory-retry` | Retry Hindsight retention for an already saved conversation |
 | POST | `/api/v1/customers/{customer_id}/brief` | Recall relevant history and return an evidence-backed meeting brief |
+| POST | `/api/v1/customers/{customer_id}/chat` | Ask an authenticated, customer-scoped question with exact evidence citations |
 
 Deal `value` is returned as a JSON number and must be paired with its explicit
 `currency_code`. Deal deletion uses HTTP `DELETE` as a soft-delete operation;
@@ -275,7 +295,8 @@ the selected organization, and groups monetary measures by currency without
 conversion. Win rate uses won divided by won plus lost deals. Weighted pipeline
 is `null` if any open deal is missing its amount, currency, or probability.
 Stage and customer-category counts use the database's stored values. Close-date
-alerts use the server's current UTC calendar date; no historical conversion
+`customers_requiring_follow_up` counts distinct customers with an overdue open
+deal. Close-date alerts use the server's current UTC calendar date; no historical conversion
 trend is reported because stage-change history is not stored.
 
 Deal outcomes and memory-event inspection remain planned endpoints; they are
